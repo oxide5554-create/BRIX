@@ -8,7 +8,7 @@
 import subprocess, zipfile, os, sys
 
 ROOT = '/home/z/my-project/BRIX'
-OUT = '/home/z/my-project/download/brix-update-v0.5.23.zip'
+OUT = '/home/z/my-project/download/brix-update-v0.9.4.zip'
 EXCLUDE_PREFIX = ('data/', 'docs/')
 EXCLUDE_FILES = {'world-env.json', 'bans.json', 'admins.json',
                  'arena-solids.json', 'world-objs.json'}

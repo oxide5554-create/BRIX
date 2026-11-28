@@ -20,6 +20,9 @@ MODELS = [
     'assets/models/pumpkin.glb',
     'assets/models/pumpkin_vine.glb',
     'assets/models/cactus_saguaro.glb',
+    # ✅ v0.9.4: переработчик (1.5 МБ после сжатия) — fallback на file://
+    # и при недоступности сервера; в 7.8 МБ не влезал в лимит 4 МБ
+    'assets/models/recycler.glb',
 ]
 
 def main():
