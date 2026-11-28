@@ -109,7 +109,21 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
    версии не присылает — и панель на 9 молчит). В консоли при старте
    печатается ПОЛНЫЙ ПУТЬ папки сервера — чтобы admins.json правился
    именно там, где сервер РЕАЛЬНО запущен */
-const SRV_VER = '0.5.24';   /* ✅ v0.5.24 — АРХИПЕЛАГ + ВАЙП-ОТСЧЁТ + ФИКСЫ:
+const SRV_VER = '0.9.0';   /* ✅ v0.9.0 — ГОРОД/ЛОД/ФИКСЫ (ЗАМЕНИТЬ server.js И ПЕРЕЗАПУСТИТЬ):
+   1) ГОРОД «МИРНЫЙ»: ворота ОТКРЫТЫ (створки отъехали, коллайдер
+      проёма снят — в город можно войти);
+   2) ЧИСТКА ГОРОДА: машины, колёса, бочки, шины, кусты, ящики,
+      поддоны, контейнеры, мешки, бумага/бутылки/банки, тачка, бобины,
+      доски и двигатель удалены — один провод, чистые улицы, выше FPS;
+   3) ФИКС «НАБИЛ 3000 ДЕРЕВА, А ОНО НЕ ЛОМАЕТСЯ»: сервер доверяет
+      флагу «упало» от клиента, ограничивает y (1…8), берёт остаток
+      клиента как ВЕРХНЮЮ границу; initWorld ЛЕЧИТ устаревший
+      world-objs.json (сейв от другой расстановки деревьев);
+   4) ФИКС «ХП ОТ МУХОМОРА ВОЗВРАЩАЕТСЯ»: новый case 'poison' — яд
+      теперь АВТОРИТЕТ СЕРВЕРА (пол 5 ХП, анти-спам 1.2 с);
+   5) Клиент v0.9.0: LOD-оптимизация + слайдер «Дальность прорисовки
+      мира» в настройках (см. index.html).
+   —— История v0.5.24 — АРХИПЕЛАГ + ВАЙП-ОТСЧЁТ + ФИКСЫ:
    1) карта «Генерация» — АРХИПЕЛАГ по сиду (4-6 островов, вода вместо
       пустот, горы/рельеф/размер меняются полностью; край мира квадратный);
    2) ВАЙП: за 60 с сервер пишет в чат «SERVER: WIPE SERVER N», потом
@@ -767,6 +781,10 @@ function buildCheckblockLayout(seed) {
       if (ii === 0 && Math.sqrt((x - SPB.x) * (x - SPB.x) + (z - SPB.z) * (z - SPB.z)) < 55) continue;
       const h = (REALM === 'brixpvp') ? 5 : brixHeightAt(x, z);
       if (h < 2.8 || h > 44) continue;             // не в воде/на пиках
+      /* ✅ v0.8.0: чекблоки НЕ ВНУТРИ города «МИРНЫЙ» (стена 124×114 —
+         бочки/стиралки посреди асфальта смотрятся чужеродно) */
+      const cpCb = brixCityPad();
+      if (cpCb && Math.abs(x - cpCb.x) < 74 && Math.abs(z - cpCb.z) < 78) continue;
       ok = true;
       break;
     }
@@ -1280,7 +1298,7 @@ if (_loaded) console.log('[objs] мир загружен из world-objs.json (�
    Лут перезаполняется, epoch не трогаем (лут и так свежий) */
 (function ensureCheckblocksForSeed() {
   if (REALM === 'brixpvp' || REALM === 'menu') return;
-  const wantSeed = OBJ_SEED + srvSeedOff();
+  const wantSeed = OBJ_SEED + srvSeedOff() + cbSeedOff();
   if (worldObjs.cseed === wantSeed && Array.isArray(worldObjs.cb) &&
       worldObjs.cb.length) return;
   const fresh = freshWorldObjs();
@@ -2469,7 +2487,33 @@ function adminOp(p, msg) {
     (см. loadWorldObjs): срубленное/раскопанное не воскресает после рестарта */
 function initWorld(meta) {
   if (!meta || !meta.trees || !meta.ores) return false;
-  if (world) return true;   // мир уже есть (с диска или от другого клиента)
+  if (world) {
+    /* ✅ v0.9.0 ЛЕЧЕНИЕ УСТАРЕВШЕГО СЕЙВА: world-objs.json мог быть
+       записан при ДРУГОЙ расстановке деревьев (другой сид, другой размер
+       мира, до добавления новых видов) — тогда запасы по индексам
+       относятся к СОВЕРШЕННО ДРУГИМ деревьям: игрок рубит свежее дерево,
+       а сервер списывает из чужой ячейки. У одних деревьев запас
+       кончался мгновенно, у других был бесконечным («набил 3000 дерева,
+       а оно не ломается»). Если длина списка не совпала с картой —
+       принимаем свежую расстановку от клиента */
+    if (world.trees.length !== meta.trees.length) {
+      console.log('[mp] сейв деревьев (' + world.trees.length +
+        ') НЕ совпадает с картой (' + meta.trees.length +
+        ') — принимаю свежую расстановку');
+      world.trees = meta.trees.map(function (tr) {
+        return { w: Math.max(0, tr.w | 0), g: 0, fd: 1 };
+      });
+    }
+    ['iron', 'sulfur', 'stone'].forEach(function (ty) {
+      if (Array.isArray(meta.ores[ty]) &&
+          world.ores[ty].length !== meta.ores[ty].length) {
+        console.log('[mp] сейв жил ' + ty + ' (' + world.ores[ty].length +
+          ') НЕ совпадает с картой (' + meta.ores[ty].length + ') — свежая расстановка');
+        world.ores[ty] = meta.ores[ty].map(function (v) { return Math.max(0, v | 0); });
+      }
+    });
+    return true;   // мир уже есть (с диска или от другого клиента)
+  }
   world = {
     trees: meta.trees.map(function (tr) {
       return { w: Math.max(0, tr.w | 0), g: 0, fd: 1 };
@@ -2486,21 +2530,31 @@ function initWorld(meta) {
   return true;
 }
 
-/** АВТОРИТЕТНОЕ применение удара по ресурсу */
+/** АВТОРИТЕТНОЕ применение удара по ресурсу.
+    ✅ v0.9.0 ФИКС «3000 ДЕРЕВА ИЗ ОДНОГО ДЕРЕВА»: раньше сервер слепо
+    верил своему world-objs.json (который мог быть от ДРУГОЙ расстановки
+    деревьев — см. initWorld) и игнорировал флаг «упало» от клиента.
+    Теперь: 1) остаток клиента — ВЕРХНЯЯ граница (сервер не может
+    оставить дереву больше, чем его насчитал бьющий); 2) y ограничен
+    1…8 (потолок инструментов); 3) доверяем d=1 «дерево упало» —
+    падение разсылается ВСЕМ, включая бьющего (у него дерево уже падает —
+    повторное применение отсечётся по state) */
 function applyHit(p, msg) {
   if (!world) return null;
   if (msg.k === 'tree') {
     const idx = msg.i | 0;
     const rec = world.trees[idx];
     if (!rec || rec.g) return null;
-    const y = Math.max(1, msg.y | 0);
-    const l = Math.max(0, rec.w - y);
+    const y = Math.max(1, Math.min(8, msg.y | 0));
+    const cl = (msg.l !== undefined && msg.l !== null)
+      ? Math.max(0, msg.l | 0) : rec.w - y;
+    const l = Math.max(0, Math.min(rec.w - y, cl));
     rec.w = l;
     markDirty();   /* ✅ v0.4.44: запас дерева пишется на диск (debounce) */
     const out = { t: 'hit', k: 'tree', i: idx, l: l, by: p.id };
-    if (l <= 0) {
+    if (l <= 0 || msg.d === 1) {
       rec.g = 1;
-      rec.fd = Math.random() > 0.5 ? 1 : -1;   // сторона падения — решает СЕРВЕР
+      rec.fd = msg.fd === -1 ? -1 : (msg.fd === 1 ? 1 : (Math.random() > 0.5 ? 1 : -1));
       out.d = 1;
       out.fd = rec.fd;
     } else { out.d = 0; }
@@ -2511,11 +2565,15 @@ function applyHit(p, msg) {
   if (!arr) return null;
   const idx2 = msg.i | 0;
   if (arr[idx2] === undefined || arr[idx2] <= 0) return null;
-  const y2 = Math.max(1, msg.y | 0);
-  const l2 = Math.max(0, arr[idx2] - y2);
+  const y2 = Math.max(1, Math.min(8, msg.y | 0));
+  const cl2 = (msg.l !== undefined && msg.l !== null)
+    ? Math.max(0, msg.l | 0) : arr[idx2] - y2;
+  const l2 = Math.max(0, Math.min(arr[idx2] - y2, cl2));
   arr[idx2] = l2;
   markDirty();   /* ✅ v0.4.44: запас руды пишется на диск (debounce) */
-  return { t: 'hit', k: 'ore', ty: msg.ty, i: idx2, l: l2, d: l2 <= 0 ? 1 : 0, by: p.id };
+  const broke = (l2 <= 0 || msg.d === 1) ? 1 : 0;
+  if (broke) arr[idx2] = 0;
+  return { t: 'hit', k: 'ore', ty: msg.ty, i: idx2, l: l2, d: broke, by: p.id };
 }
 
 /* ---------- 4. HTTP-сервер + upgrade ---------- */
@@ -2625,7 +2683,13 @@ server.on('upgrade', (req, sock) => {
             ', предметов ' + ((p.psaved.inv || []).length) +
             (p.psaved.lvl ? ', ур. ' + p.psaved.lvl : '') + ')');
         }
-        if (!world && msg.meta) initWorld(msg.meta);
+        /* ✅ v0.9.0: initWorld вызывается ВСЕГДА, когда клиент прислал
+           meta (а не только при пустом мире) — внутри он ЛЕЧИТ
+           устаревший world-objs.json: если сейв от другой расстановки
+           деревьев/руд (длина списков не совпала с картой), запасы
+           принимаются заново от клиента. Раньше устаревший сейв жил
+           вечно: у части деревьев запас был «бесконечным» */
+        if (msg.meta) initWorld(msg.meta);
         /* ✅ v0.5.16 КОМАНДЫ АРЕНЫ: автобаланс ДО welcome — команда
            уезжает и в снапшоте (бейдж «ТЫ: …»), и в 'join' (tm) */
         if (Bots) {
@@ -2735,7 +2799,10 @@ server.on('upgrade', (req, sock) => {
             console.log('[mp] ' + p.name + ' бьёт ' + res.k +
               (res.ty ? '/' + res.ty : '') + '#' + res.i + ' → остаток ' + res.l +
               (res.d ? ' (исчерпан)' : ''));
-            broadcast(res, p.id);
+            /* ✅ v0.9.0: «исчерпан» уезжает ВСЕМ (включая бьющего —
+               у него падение уже играет, повтор отсечётся по state),
+               обычный удар — всем, кроме бьющего */
+            broadcast(res, res.d === 1 ? null : p.id);
             /* ✅ v0.5.22 ОПЫТ ЗА ПОЛНОЕ ЛОМАНИЕ (авторитет сервера):
                дерево 25, камень 30, железо 15, сера 15 → xp в players.json
                реалма, уровень растёт до 250 (300*n опыта на следующий).
@@ -3501,6 +3568,30 @@ server.on('upgrade', (req, sock) => {
           break;
         }
         /* ============================================================
+           ✅ v0.9.0 МУХОМОР (яд): клиент съел мухомор — урон АВТОРИТЕТ
+           СЕРВЕРА. Раньше яд был только ЛОКАЛЬНЫМ: сервер про него не
+           знал, его hp оставался полным, и следующее же событие хп
+           (падение/мороз/лечение) «возвращало» здоровье обратно —
+           «уходит хп и обратно возращается». Валидация: жив, не бог,
+           не чаще раза в 1.2 с, урон 1…30. Насмерть отравиться нельзя
+           (пол 5 ХП — 1:1 с клиентом). Подтверждённое хп — ВСЕМ,
+           включая отравившегося: его полоска подстроится под сервер
+           ============================================================ */
+        case 'poison': {
+          if (p.dead || p.god) break;
+          const pd = Math.max(1, Math.min(30, Math.round(Number(msg.d) || 0)));
+          const nowPoison = Date.now();
+          if (p.lastPoison && nowPoison - p.lastPoison < 1200) break;
+          p.lastPoison = nowPoison;
+          const hpOldP = Math.round(p.hp === undefined ? 100 : p.hp);
+          p.hp = Math.max(5, hpOldP - pd);
+          broadcast({ t: 'phit', tid: p.id, hp: Math.round(p.hp),
+            kind: 'poison', by: '' }, null);
+          console.log('[mp] ' + p.name + ' съел мухомор: ' + hpOldP +
+            ' → ' + Math.round(p.hp) + ' ХП');
+          break;
+        }
+        /* ============================================================
            ✅ v0.5.3 АРЕНА «ПОЛИГОН»: НАГРАДА ЗА КИЛЛ — полное хп.
            Клиент шлёт 'kreward' сразу после подтверждённого килла
            (бота — killBot ставит p.lastRewardAt, игрока — case 'phit').
@@ -4028,6 +4119,11 @@ function brixLerp(a, b, t) { return a + (b - a) * t; }
 /* ✅ v0.5.22: у ВАЙП-мира свой сид — слои шума сдвигаются как на клиенте
    (seedOff() = seed * 7919): карта сервера и карты игроков СОВПАДАЮТ */
 function srvSeedOff() { return TERRAIN_SEED * SEED_MULT; }
+/* ✅ v0.8.0: ВЕРСИЯ раскладки чекблоков (НЕ сид рельефа!): +20261128 —
+   чекблоки перегенерируются ОДИН РАЗ под новое правило «не внутри
+   города „МИРНЫЙ"». Сид рельефа srvSeedOff НЕ ТРОНУТ — сервер и
+   клиент считают одинаковые высоты (проверка check-terrain-sync.js) */
+function cbSeedOff() { return 20261128; }
 /* COLD_WORLD_HALF и сиды слоёв шума — объявлены НАВЕРХУ (рядом с
    OBJ_SEED): buildCheckblockLayout вызывает brixHeightAt на старте,
    до выполнения этой секции (const «до инициализации» = крах) */
@@ -4281,6 +4377,16 @@ function brixHeightAt(x, z) {
    В ОБОИХ ФАЙЛАХ СРАЗУ! Климат — по формуле температуры
    (brixTempAt = tempAt), БЕЗ флага биомов — формула одинаковая у
    сервера и клиента, синхронизация рельефа не рвётся.
+   ✅ v0.7.1 ПОИСК В 4 ПРОХОДА (копия 1:1 с terrain.js): на
+   водянистых картах-архипелагах строгие правила могли не найти
+   ни одного места → город молча не строился. Один ГПСЧ-поток на
+   все проходы — у клиента и сервера последовательность одинаковая:
+     проход 1 — как раньше (климат 5 точек ±70 м, сетка 7×7×32,
+                Δh ≤ 14) — старые карты получают СТАРЫЕ места;
+     проход 2 — климат 5 точек ±45 м (хотя бы 4 из 5), сетка
+                5×5×28, Δh ≤ 20;
+     проход 3 — климат только в центре, сетка 3×3×24, Δh ≤ 30;
+     проход 4 — последняя надежда: любая суша (без климата).
    ============================================================ */
 function brixCityPad() {
   const seed = TERRAIN_SEED | 0;
@@ -4297,45 +4403,68 @@ function brixCityPad() {
     a = (Math.imul(a, 1664525) + 1013904223) >>> 0;
     return a / 4294967296;
   };
-  let best = null, bestFlat = 1e9;
-  for (let t = 0; t < 9000 && !best; t++) {
-    const x = Math.round((nxt() - 0.5) * 2 * (HALF - 130));
-    const z = Math.round((nxt() - 0.5) * 2 * (HALF - 130));
-    const y = brixHeightCore(x, z);
-    if (y < WATER + 1.6 || y > 38) continue;
-    /* климат: только ЛЕСНОЙ (умеренный) биом — центр и 4 угла стены */
-    let climateOK = true;
-    for (let ci = 0; ci < 5 && climateOK; ci++) {
-      const cxx = x + (ci === 0 ? 0 : (ci === 1 ? 70 : ci === 2 ? -70 : 0));
-      const czz = z + (ci === 0 ? 0 : (ci === 1 ? 0 : ci === 2 ? 70 : -70));
+  /* сколько из точек «центр + 4 стороны на расстоянии span» в полосе
+     умеренного климата (0.36..0.62); span ≤ 0 — только центр */
+  const climatePts = (x, z, span) => {
+    let ok = 0;
+    for (let ci = 0; ci < 5; ci++) {
+      if (ci > 0 && span <= 0) break;
+      const cxx = x + (ci === 0 ? 0 : (ci === 1 ? span : ci === 2 ? -span : 0));
+      const czz = z + (ci === 0 ? 0 : (ci === 1 ? 0 : ci === 2 ? span : -span));
       const tt = brixTempAt(cxx, czz);
-      if (tt >= 0.62 || tt <= 0.36) climateOK = false;   // пустыня/арктика
+      if (tt > 0.36 && tt < 0.62) ok++;
     }
-    if (!climateOK) continue;
-    /* рельеф: сетка 7×7 с шагом 32 м — вся суша, перепад ≤ 14 м */
-    let hi = y, lo = y, bad = false;
-    for (let i2 = -3; i2 <= 3 && !bad; i2++) {
-      for (let j2 = -3; j2 <= 3; j2++) {
-        const hh = brixHeightCore(x + i2 * 32, z + j2 * 32);
-        if (hh < WATER + 0.8) { bad = true; break; }
+    return ok;
+  };
+  /* пятно (2*half+1)² с шагом step: [вся суша?, перепад высот] */
+  const spotFlat = (x, z, step, half, waterMin) => {
+    let hi = -1e9, lo = 1e9;
+    for (let i = -half; i <= half; i++) {
+      for (let j = -half; j <= half; j++) {
+        const hh = brixHeightCore(x + i * step, z + j * step);
+        if (hh < WATER + waterMin) return [false, 0];
         if (hh > hi) hi = hh;
         if (hh < lo) lo = hh;
       }
     }
-    if (bad || hi - lo > 14) continue;
-    if (LY.spawn) {
-      const dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
-      if (dsx * dsx + dsz * dsz < 140 * 140) continue;
+    return [true, hi - lo];
+  };
+  const passes = [
+    { tries: 9000,  span: 70, clMin: 5, step: 32, half: 3, flatMax: 14,  waterMin: 0.8, barnMin: 200 },
+    { tries: 12000, span: 45, clMin: 4, step: 28, half: 2, flatMax: 20,  waterMin: 0.6, barnMin: 200 },
+    { tries: 12000, span: 0,  clMin: 1, step: 24, half: 1, flatMax: 30,  waterMin: 0.4, barnMin: 200 },
+    { tries: 9000,  span: -1, clMin: 0, step: 20, half: 1, flatMax: 1e9, waterMin: 0.2, barnMin: 150 }
+  ];
+  let best = null;
+  for (let p = 0; p < passes.length && !best; p++) {
+    const P = passes[p];
+    for (let t = 0; t < P.tries && !best; t++) {
+      const x = Math.round((nxt() - 0.5) * 2 * (HALF - 130));
+      const z = Math.round((nxt() - 0.5) * 2 * (HALF - 130));
+      const y = brixHeightCore(x, z);
+      if (y < WATER + 1.6 || y > 38) continue;
+      if (P.clMin > 0 && climatePts(x, z, P.span) < P.clMin) continue;
+      const sf = spotFlat(x, z, P.step, P.half, P.waterMin);
+      if (!sf[0] || sf[1] > P.flatMax) continue;
+      if (LY.spawn) {
+        const dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
+        if (dsx * dsx + dsz * dsz < 140 * 140) continue;
+      }
+      const bp = brixBarnPads();
+      let bNear = false;
+      for (let k = 0; k < bp.length; k++) {
+        const dpx = x - bp[k].x, dpz = z - bp[k].z;
+        if (dpx * dpx + dpz * dpz < P.barnMin * P.barnMin) { bNear = true; break; }
+      }
+      if (bNear) continue;
+      best = { x: x, z: z, y: y, pass: p + 1 };
     }
-    const bp = brixBarnPads();
-    for (let k = 0; k < bp.length; k++) {
-      const dpx = x - bp[k].x, dpz = z - bp[k].z;
-      if (dpx * dpx + dpz * dpz < 200 * 200) { bad = true; break; }
-    }
-    if (bad) continue;
-    const flat = hi - lo;
-    if (flat <= 6) best = { x: x, z: z, y: y };    // отличное место — берём
-    else if (flat < bestFlat) { bestFlat = flat; best = { x: x, z: z, y: y }; }
+  }
+  if (best) {
+    console.log('[city] площадка «МИРНЫЙ»: ' + best.x + ' : ' + best.z +
+      ' (проход ' + best.pass + '/4)');
+  } else {
+    console.warn('[city] место под город НЕ НАЙДЕНО — на карте почти нет суши');
   }
   _cityCache = best;
   return _cityCache;

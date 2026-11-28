@@ -17,6 +17,7 @@ window.BrixState = (function () {
     particles: true,
     parallax: true,
     quality: 'medium',
+    viewDist: 700,   /* ✅ v0.9.0: дальность прорисовки мира, м (200–2000) */
     nick: 'Выживший'
   };
 

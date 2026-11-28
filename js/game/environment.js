@@ -116,6 +116,15 @@ window.BrixEnvironment = (function () {
   var wxIdx = 0, wt = 0;             // погода и её прогресс (секунды)
   var srv = null;                    // последнее состояние сервера {ct,wx,wt}
   var ready = false;
+  /* ✅ v0.9.0 ДАЛЬНОСТЬ ПРОРИСОВКИ (слайдер в настройках → ГРАФИКА):
+     туман — то, что прячет край мира. Чем НИЖЕ дальность, тем ГУСТЕЕ
+     туман: при 1200 м — базовая плотность (как было), при меньших —
+     коэффициент (1200/D)^1.5, чтобы на границе дальности мир уже тонул
+     в дымке и игрок не видел «обруб» дальней плоскости камеры */
+  var viewDist = 700;
+  function fogK() {
+    return Math.min(8, Math.max(0.4, Math.pow(1200 / Math.max(250, viewDist), 1.5)));
+  }
   /* ✅ v0.4.52: сглаженные «визуальные» силы — сюда падают цели (сырые
      значения из расписания погоды), а рисуется всегда плавное значение */
   var smCloud = 0, smRain = 0;
@@ -291,8 +300,10 @@ window.BrixEnvironment = (function () {
     _fog.lerp(_tmpC.set(0x6e767c), cur.cloudDark * 0.5);
     _hSky.lerp(_tmpC.set(0x5f6a72), cur.cloudDark * 0.5);
 
-    /* туман: базовый + густой в хмуро + чуть плотнее ночью */
-    cur.fogDensity = 0.00092 + 0.0032 * cur.gloomyK + 0.0006 * cur.nightK;
+    /* туман: базовый + густой в хмуро + чуть плотнее ночью;
+       ✅ v0.9.0: всё умножается на коэффициент дальности прорисовки —
+       слайдер в настройках делает дымку плотнее при малой дальности */
+    cur.fogDensity = (0.00092 + 0.0032 * cur.gloomyK + 0.0006 * cur.nightK) * fogK();
 
     /* игровые часы: рассвет начинается в 05:00 */
     var mins = (5 * 60 + (ct / CYCLE_LEN) * 24 * 60) % (24 * 60);
@@ -341,6 +352,16 @@ window.BrixEnvironment = (function () {
 
   /* ---------------- вопросы наружу ---------------- */
 
+  /* ✅ v0.9.0: дальность прорисовки из настроек (gameworld дергает при
+     смене слайдера — на лету, без перезахода в мир) */
+  function setViewDist(d) {
+    var v = Math.max(250, Math.min(2000, d | 0 || 700));
+    if (v === viewDist) return;
+    viewDist = v;
+    console.log('[BrixEnv] дальность прорисовки: ' + v + ' м (туман ×' +
+      fogK().toFixed(2) + ')');
+  }
+
   function isNight() {
     /* ночь = сумерки + ночь (для холода: ночью в зиме мороз ×2) */
     return cur.phase === 'night' || cur.phase === 'dusk';
@@ -366,6 +387,7 @@ window.BrixEnvironment = (function () {
     create: create,
     update: update,
     setServerState: setServerState,
+    setViewDist: setViewDist,
     isNight: isNight,
     phaseKey: phaseKey,
     weatherKey: weatherKey,

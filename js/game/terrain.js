@@ -310,8 +310,19 @@ window.BrixTerrain = (function () {
      Климат проверяется ПО ФОРМУЛЕ ТЕМПЕРАТУРЫ tempAt (0.36..0.62 —
      умеренная зона), БЕЗ флага BRIX_BIOMES — формула одинаковая у
      сервера и клиента при любом флаге, синхронизация не рвётся.
-     Место: суша (центр + сетка 7×7 с шагом 32 м выше воды), перепад
-     пятна ≤ 14 м, от спавна ≥ 140 м, от амбаров ≥ 160 м.
+     ✅ v0.7.1 ПОИСК В 4 ПРОХОДА (на водянистых картах-архипелагах
+     до 90% точек — вода, и строгие правила находили 0 мест →
+     город молча не строился). Один ГПСЧ-поток на все проходы —
+     у клиента и сервера последовательность одинаковая:
+       проход 1 — как раньше (климат 5 точек ±70 м, сетка 7×7×32,
+                  Δh ≤ 14) — старые карты получают СТАРЫЕ места;
+       проход 2 — климат 5 точек ±45 м (хотя бы 4 из 5), сетка
+                  5×5×28, Δh ≤ 20;
+       проход 3 — климат только в центре, сетка 3×3×24, Δh ≤ 30;
+       проход 4 — последняя надежда: любая суша (без климата).
+     Площадка города всё равно ВЫРАВНИВАЕТ рельеф (96..126 м), так
+     что мягкие правила безопасны. От спавна ≥ 140 м, от амбаров
+     ≥ 200 м (проход 4: ≥ 150 м).
      ============================================================ */
   var _citySeed = -1, _cityPad = null, _cityDone = false;
   function cityPad() {
@@ -328,47 +339,62 @@ window.BrixTerrain = (function () {
       a = (Math.imul(a, 1664525) + 1013904223) >>> 0;
       return a / 4294967296;
     }
-    var best = null, bestFlat = 1e9;
-    for (var t = 0; t < 9000 && !best; t++) {
-      var x = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 130));
-      var z = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 130));
-      var y = heightCore(x, z);
-      if (y < WATER + 1.6 || y > 38) continue;
-      /* климат: только ЛЕСНОЙ (умеренный) биом — не пустыня, не арктика.
-         Проверяем центр и 4 угла городской стены (±70 м) */
-      var climateOK = true;
-      for (var ci = 0; ci < 5 && climateOK; ci++) {
-        var cxx = x + (ci === 0 ? 0 : (ci === 1 ? 70 : ci === 2 ? -70 : 0));
-        var czz = z + (ci === 0 ? 0 : (ci === 1 ? 0 : ci === 2 ? 70 : -70));
+    /* сколько из точек «центр + 4 стороны на расстоянии span» в полосе
+       умеренного климата (0.36..0.62); span ≤ 0 — только центр */
+    function climatePts(x, z, span) {
+      var ok = 0;
+      for (var ci = 0; ci < 5; ci++) {
+        if (ci > 0 && span <= 0) break;
+        var cxx = x + (ci === 0 ? 0 : (ci === 1 ? span : ci === 2 ? -span : 0));
+        var czz = z + (ci === 0 ? 0 : (ci === 1 ? 0 : ci === 2 ? span : -span));
         var tt = tempAt(cxx, czz);
-        if (tt >= 0.62 || tt <= 0.36) climateOK = false;   // пустыня/арктика
+        if (tt > 0.36 && tt < 0.62) ok++;
       }
-      if (!climateOK) continue;
-      /* рельеф: сетка 7×7 с шагом 32 м (пятно 192×192) — вся суша,
-         перепад ≤ 14 м (город большой, но стена терпит склон) */
-      var hi = y, lo = y, bad = false;
-      for (var i2 = -3; i2 <= 3 && !bad; i2++) {
-        for (var j2 = -3; j2 <= 3; j2++) {
-          var hh = heightCore(x + i2 * 32, z + j2 * 32);
-          if (hh < WATER + 0.8) { bad = true; break; }
+      return ok;
+    }
+    /* пятно (2*half+1)² с шагом step: [вся суша?, перепад высот] */
+    function spotFlat(x, z, step, half, waterMin) {
+      var hi = -1e9, lo = 1e9;
+      for (var i = -half; i <= half; i++) {
+        for (var j = -half; j <= half; j++) {
+          var hh = heightCore(x + i * step, z + j * step);
+          if (hh < WATER + waterMin) return [false, 0];
           if (hh > hi) hi = hh;
           if (hh < lo) lo = hh;
         }
       }
-      if (bad || hi - lo > 14) continue;
-      if (LY.spawn) {
-        var dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
-        if (dsx * dsx + dsz * dsz < 140 * 140) continue;
+      return [true, hi - lo];
+    }
+    var passes = [
+      { tries: 9000,  span: 70, clMin: 5, step: 32, half: 3, flatMax: 14,  waterMin: 0.8, barnMin: 200 },
+      { tries: 12000, span: 45, clMin: 4, step: 28, half: 2, flatMax: 20,  waterMin: 0.6, barnMin: 200 },
+      { tries: 12000, span: 0,  clMin: 1, step: 24, half: 1, flatMax: 30,  waterMin: 0.4, barnMin: 200 },
+      { tries: 9000,  span: -1, clMin: 0, step: 20, half: 1, flatMax: 1e9, waterMin: 0.2, barnMin: 150 }
+    ];
+    var best = null;
+    for (var p = 0; p < passes.length && !best; p++) {
+      var P = passes[p];
+      for (var t = 0; t < P.tries && !best; t++) {
+        var x = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 130));
+        var z = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 130));
+        var y = heightCore(x, z);
+        if (y < WATER + 1.6 || y > 38) continue;
+        if (P.clMin > 0 && climatePts(x, z, P.span) < P.clMin) continue;
+        var sf = spotFlat(x, z, P.step, P.half, P.waterMin);
+        if (!sf[0] || sf[1] > P.flatMax) continue;
+        if (LY.spawn) {
+          var dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
+          if (dsx * dsx + dsz * dsz < 140 * 140) continue;
+        }
+        var bp = barnPads();
+        var bNear = false;
+        for (var k = 0; k < bp.length; k++) {
+          var dpx = x - bp[k].x, dpz = z - bp[k].z;
+          if (dpx * dpx + dpz * dpz < P.barnMin * P.barnMin) { bNear = true; break; }
+        }
+        if (bNear) continue;
+        best = { x: x, z: z, y: y, pass: p + 1 };
       }
-      var bp = barnPads();
-      for (var k = 0; k < bp.length; k++) {
-        var dpx = x - bp[k].x, dpz = z - bp[k].z;
-        if (dpx * dpx + dpz * dpz < 200 * 200) { bad = true; break; }
-      }
-      if (bad) continue;
-      var flat = hi - lo;
-      if (flat <= 6) best = { x: x, z: z, y: y };   // отличное место — берём
-      else if (flat < bestFlat) { bestFlat = flat; best = { x: x, z: z, y: y }; }
     }
     _cityPad = best;
     return _cityPad;

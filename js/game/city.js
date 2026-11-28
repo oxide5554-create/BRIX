@@ -1,13 +1,13 @@
 // ============================================================
-//  brix • js/game/city.js                                v0.7.0
+//  brix • js/game/city.js                                v0.9.0
 //  ЛОКАЦИЯ «МИРНЫЙ» — ТОЧНЫЙ ПЕРЕНОС города из файла владельца
 //  («МИРНЫЙ — закрытая зона», Qwen_html_20261127_ms6yfd5pk.html):
 //  бетонная стена с колючей проволокой и воротами RESTRICTED AREA,
 //  площадь, асфальтовые дороги с разметкой и зеброй, ж/д тупик,
 //  7 домов с процедурными фасадами, АВТОБАЗА №2 с ангарными
 //  воротами, магазин «ПРОДУКТЫ», павильон «АВТОМАТЫ · 24Ч»,
-//  вышка, машины, столбы с провисшими проводами, бочки, ящики,
-//  шины, мусор, руины, сухие деревья и кусты.
+//  вышка, столбы с ОДНИМ цельным проводом (катенарный провис),
+//  фонари, руины.
 //
 //  ✅ ИЗМЕНЕНИЯ ПО ПРОСЬБЕ ВЛАДЕЛЬЦА (всё остальное — 1:1):
 //   1) ЛЕСТНИЦА НА КРЫШУ автобазы УДАЛЕНА (была с восточной стороны);
@@ -21,7 +21,13 @@
 //      · третий автомат мёртвый (как в оригинале, декорация);
 //      оплата — МЕТАЛЛОЛОМ (scrap) из инвентаря;
 //   4) город ОДИН на карту, место — только в ЛЕСНОМ (умеренном)
-//      биоме (cityPad в terrain.js, 1:1 с server.js brixCityPad).
+//      биоме (cityPad в terrain.js, 1:1 с server.js brixCityPad);
+//   5) v0.9.0 ВОРОТА ОТКРЫТЫ — створки отъехали, проход свободен;
+//   6) v0.9.0 ЧИСТКА МУСОРА — машины/колёса/бочки/шины/кусты/ящики/
+//      поддоны/контейнеры/мешки/бумага/бутылки/банки/тачка/бобины/
+//      доски удалены (город чистый, FPS выше);
+//   7) v0.9.0 ПРОВОД — один цельный круглый провод через все столбы
+//      с физичным провисом (были квадратные обрывки-ленты).
 //
 //  ФИЗИКА (контракт как у BrixBarn/BrixLighthouse):
 //   - AABB-коллайдеры → controls.addBoxColliders (стены/дома/
@@ -732,15 +738,18 @@ window.BrixCity = (function () {
       b.box(M.darkMetal, ry4 ? .1 : len4, .08, ry4 ? len4 : .1, cx4, 6.55, cz4);
       b.box(M.darkMetal, ry4 ? .1 : len4, .08, ry4 ? len4 : .1, cx4, 6.35, cz4);
     }
-    /* ворота: рама + 6 створок + таблички RESTRICTED с двух сторон */
+    /* ✅ v0.9.0 ВОРОТА ОТКРЫТЫ (просьба владельца): створки и поперечные
+       рейки УБРАНЫ, глухой коллайдер в проёме удалён — в город можно
+       ВОЙТИ. Створки «отъехали» в стороны вдоль стены (визуально
+       понятно, что ворота открыты). Рама, верхняя балка и таблички
+       RESTRICTED AREA остаются как в оригинале */
     b.box(M.rust, .5, 7, .9, 10, 3.5, WALL.z1);
     b.box(M.rust, .5, 7, .9, 22, 3.5, WALL.z1);
     b.box(M.rust, 12.5, .6, .9, 16, 6.8, WALL.z1);
-    for (var gi = 0; gi < 6; gi++)
-      b.box(M.rustGate, 1.85, 5.6, .18, 11 + gi * 2, 2.9, WALL.z1);
-    b.box(M.rustGate, 11.6, .35, .24, 16, 1.1, WALL.z1);
-    b.box(M.rustGate, 11.6, .35, .24, 16, 4.6, WALL.z1);
-    b.solidR(16, WALL.z1, 12.5, 1.2, 0, 7);
+    /* створки отъехали влево и вправо вдоль стены (проход 10…22 свободен) */
+    b.box(M.rustGate, 1.85, 5.6, .18, 8.95, 2.9, WALL.z1);
+    b.box(M.rustGate, 1.85, 5.6, .18, 23.05, 2.9, WALL.z1);
+    /* проход СВОБОДЕН: solidR на ворота больше не ставим */
     var signMat = new THREE.MeshStandardMaterial({ map: T.restricted, roughness: .8 });
     b.push(makePlane(signMat, 5.6, 2.8, 16, 3.6, WALL.z1 - .55, Math.PI), signMat);
     b.push(makePlane(signMat, 5.6, 2.8, 16, 3.6, WALL.z1 + .55, 0), signMat);
@@ -901,11 +910,7 @@ window.BrixCity = (function () {
     b.box(M.rust, 4.4, .14, 5.4, 41, 3.27, 47, { rz: .06 });
     b.solidR(41, 47, 4, 5, 0, 3.3);
     /* ✅ ЛЕСТНИЦА НА КРЫШУ УДАЛЕНА (была с восточной стороны) */
-    /* двигатель + бочка перед воротами */
-    b.box(M.darkMetal, .9, .6, .7, 27, .3, 35.4, { ry: .4 });
-    b.cyl(M.darkMetal, .12, .12, .5, 8, 27, .75, 35.4, { rz: Math.PI / 2 });
-    b.box(M.darkMetal, .3, .3, .3, 27.4, .7, 35.2);
-    b.solidR(27, 35.4, 1.2, 1, 0, .9);
+    /* ✅ v0.9.0: двигатель и бочка перед воротами УДАЛЕНЫ (мусор) */
 
     /* ---------- МАГАЗИН «ПРОДУКТЫ» ---------- */
     building(50, 44, 10, 9, 6.5, 2, 3, 'brick', 0, false, false);
@@ -950,71 +955,13 @@ window.BrixCity = (function () {
       b.solidR(52, -40, 4, 4, 0, 9.5);
     }
 
-    /* ================= МАШИНЫ (порт VEHICLES) ================= */
-    function wheels(list, r, cx, cz, ry) {
-      for (var wI = 0; wI < list.length; wI++) {
-        var lx = list[wI][0], lz = list[wI][1];
-        var wx = cx + lx * Math.cos(ry || 0) + lz * Math.sin(ry || 0);
-        var wz = cz - lx * Math.sin(ry || 0) + lz * Math.cos(ry || 0);
-        b.cyl(M.rubber, r, r, .3, 14, wx, r, wz, { rz: Math.PI / 2 });
-      }
-    }
-    /* пикап с тентом (4,2) */
-    b.box(M.rustOrange, 2.1, .9, 1.5, 4, .95, -.6, { ry: -.35, rz: .015 });
-    b.box(M.rustOrange, 2.2, 1.5, 1.6, 4, 1.55, .9, { ry: -.35, rz: .015 });
-    b.box(M.rustOrange, 2.25, .12, 1.7, 4, 2.36, .9, { ry: -.35, rz: .015 });
-    b.box(M.rustOrange, 2.3, .35, 5.4, 4, .72, 3.4, { ry: -.35, rz: .015 });
-    b.box(M.glass, 1.9, .75, .06, 4 - 1.9 * Math.sin(-.35) * -1 + .32, 1.75, 2.28, { rx: -.12, ry: -.35 });
-    b.box(M.glass, .06, .7, 1.2, 2.93, 1.7, 2.1, { ry: -.35 });
-    b.box(M.glass, .06, .7, 1.2, 5.07, 1.7, 2.1, { ry: -.35 });
-    b.box(M.wood, 2.3, .14, 3.6, 4, .95, 5.9, { ry: -.35 });
-    for (var bedI = 0; bedI < 4; bedI++) {
-      b.box(M.wood, 2.3, .28, .08, 4, 1.15 + bedI * .32, 7.66, { ry: -.35 });
-      b.box(M.wood, .08, .28, 3.6, 4 - 1.12 * Math.cos(-.35), 1.15 + bedI * .32, 5.9 + 1.12 * Math.sin(-.35), { ry: -.35 });
-      b.box(M.wood, .08, .28, 3.6, 4 + 1.12 * Math.cos(-.35), 1.15 + bedI * .32, 5.9 - 1.12 * Math.sin(-.35), { ry: -.35 });
-    }
-    b.box(M.wood, 2.3, .9, .1, 4, 1.5, 4.12, { ry: -.35 });
-    wheels([[-1.05, -.4], [1.05, -.4], [-1.05, 3.2], [1.05, 3.2], [-1.05, 4.6], [1.05, 4.6]], .5, 4, 2, -.35);
-    b.box(M.darkMetal, 2.3, .25, .2, 4, .6, -1.45, { ry: -.35 });
-    b.solidR(4, 2, 3.2, 7.6, 0, 2.4);
-    /* грузовик с тентом (24,30) */
-    b.box(M.rustGreen, 2.2, 1, 1.6, 24, 1.1, 27.3, { ry: Math.PI / 2 + .08 });
-    b.box(M.rustGreen, 2.3, 1.5, 1.7, 24, 1.85, 28.8, { ry: Math.PI / 2 + .08 });
-    b.box(M.rustGreen, 2.35, .12, 1.8, 24, 2.66, 28.8, { ry: Math.PI / 2 + .08 });
-    b.box(M.rustGreen, 2.4, .4, 6, 24, .85, 30.6, { ry: Math.PI / 2 + .08 });
-    b.box(M.glass, 2, .8, .06, 24, 2.05, 27.94, { rx: -.1, ry: Math.PI / 2 + .08 });
-    /* тент-полуцилиндр */
-    var tarpG = new THREE.CylinderGeometry(1.25, 1.25, 4.4, 12, 1, true, 0, Math.PI);
-    _e.set(0, 0, Math.PI / 2, 'YXZ'); _q.setFromEuler(_e); _p.set(0, 0, 0);
-    _s1.set(1, 1, 1); _m.compose(_p, _q, _s1); tarpG.applyMatrix4(_m);
-    _e.set(0, Math.PI / 2 + .08, 0, 'YXZ'); _q.setFromEuler(_e); _p.set(24, 1.6, 30.9);
-    _m.compose(_p, _q, _s1); tarpG.applyMatrix4(_m);
-    b.push(tarpG, M.tarp);
-    b.box(M.tarp, 2.4, 1.3, .06, 24, 1.65, 33.1, { ry: Math.PI / 2 + .08 });
-    b.box(M.tarp, 2.4, 1.3, .06, 24, 1.65, 28.7, { ry: Math.PI / 2 + .08 });
-    wheels([[-1.1, -2.5], [1.1, -2.5], [-1.1, .6], [1.1, .6], [-1.1, 2.2], [1.1, 2.2]], .55, 24, 30, Math.PI / 2 + .08);
-    b.solidR(24, 30, 7.8, 3.2, 0, 2.7);
-    /* легковушка (-20,46) */
-    b.box(new THREE.MeshStandardMaterial({ map: mkTex(rustMetalCanvas(256, 256, '#7a3a2a')), roughness: .9, metalness: .2 }),
-      1.8, .65, 4.2, -20, .62, 46, { ry: .7, rz: -.05 });
-    b.box(new THREE.MeshStandardMaterial({ map: mkTex(rustMetalCanvas(256, 256, '#7a3a2a')), roughness: .9, metalness: .2 }),
-      1.6, .6, 2, -20, 1.2, 46.2, { ry: .7, rz: -.05 });
-    b.box(new THREE.MeshStandardMaterial({ map: mkTex(rustMetalCanvas(256, 256, '#7a3a2a')), roughness: .9, metalness: .2 }),
-      1.65, .08, 2.1, -20, 1.53, 46.2, { ry: .7, rz: -.05 });
-    b.box(M.glass, 1.5, .5, .05, -20.5, 1.2, 45.3, { rx: -.35, ry: .7 });
-    b.box(M.glass, 1.5, .5, .05, -19.5, 1.2, 47.1, { rx: .35, ry: .7 });
-    b.solidR(-20, 46, 2.6, 4.6, 0, 1.7);
-    b.box(M.brickLoose, .5, .3, .5, -20.8, .15, 44.6);
-    b.box(M.brickLoose, .5, .3, .5, -19.2, .15, 47.4);
-    /* шасси с колёсами (52,-24) */
-    b.box(M.rust, 2, .3, 5, 52, .5, -24, { ry: .3 });
-    b.box(M.rust, 2.1, .8, 1.4, 52.6, 1, -26.2, { ry: .3 });
-    b.cyl(M.rust, .45, .45, .25, 12, 51.2, .45, -25.6, { rz: Math.PI / 2 });
-    b.cyl(M.rust, .45, .45, .25, 12, 53, .45, -22.4, { rz: Math.PI / 2 });
-    b.solidR(52, -24, 3, 6, 0, 1.4);
+    /* ✅ v0.9.0 МАШИНЫ УДАЛЕНЫ (просьба владельца «убери машины и
+       колёса»): пикап, грузовик, легковушка и шасси с колёсами вырезаны
+       целиком — вместе с их коллайдерами. Город стал заметно чище и легче */
 
     /* ================= СТОЛБЫ / ПРОВОДА / ФОНАРИ ================= */
     var poleXs = [-52, -30, -8, 14, 36, 56];
+    var poleTops = [];   /* ✅ v0.9.0: точки крепления провода (по leaning столба) */
     for (var pi2 = 0; pi2 < poleXs.length; pi2++) {
       var px = poleXs[pi2];
       var lean = px === 14 ? .12 : rr(-.03, .03);
@@ -1023,18 +970,37 @@ window.BrixCity = (function () {
       b.box(M.woodDark, .08, .3, .08, px - 1 + lean * 8, 8.8, 35);
       b.box(M.woodDark, .08, .3, .08, px + 1 + lean * 8, 8.8, 35);
       b.solidR(px, 35, .5, .5, 0, 9);
-      /* провисший провод к следующему столбу (тонкая лента) */
-      if (pi2 < poleXs.length - 1) {
-        var nx = poleXs[pi2 + 1];
-        var segs = 8;
-        for (var sg2 = 0; sg2 < segs; sg2++) {
-          var t5 = (sg2 + .5) / segs;
-          var wx5 = px + (nx - px) * t5;
-          var sag = Math.sin(t5 * Math.PI) * 1.2;
-          b.box(M.darkMetal, Math.abs(nx - px) / segs * 1.1, .05, .05, wx5, 8.9 - sag, 34.9);
-          b.box(M.darkMetal, Math.abs(nx - px) / segs * 1.1, .05, .05, wx5, 8.9 - sag * 1.15, 35.1);
+      poleTops.push(new THREE.Vector3(px + lean * 8, 8.62, 35));
+    }
+    /* ✅ v0.9.0 ПРОВОД — ОДИН ЦЕЛЬНЫЙ (просьба владельца «сделай их как
+       провод 1 и с физикой»): раньше это были квадратные ленты-боксы,
+       разорванные между столбами. Теперь ОДНА сплошная КРУГЛАЯ труба
+       через все столбы: точки крепления на кронштейнах + катенарный
+       провис между соседними столбами (напряжение/гравитация) */
+    {
+      var wirePts = [];
+      for (var wpI = 0; wpI < poleTops.length; wpI++) {
+        var wA = poleTops[wpI];
+        wirePts.push(wA);
+        if (wpI < poleTops.length - 1) {
+          var wB = poleTops[wpI + 1];
+          for (var wsI = 1; wsI <= 3; wsI++) {
+            var wt = wsI / 4;                       // 0.25 / 0.5 / 0.75 пролёта
+            var wsag = Math.sin(wt * Math.PI) * 1.25;   // провис до 1.25 м
+            wirePts.push(new THREE.Vector3(
+              wA.x + (wB.x - wA.x) * wt,
+              wA.y + (wB.y - wA.y) * wt - wsag,
+              wA.z + (wB.z - wA.z) * wt
+            ));
+          }
         }
       }
+      var wireCurve = new THREE.CatmullRomCurve3(wirePts);
+      wireCurve.curveType = 'catmullrom'; wireCurve.tension = 0.5;
+      var wireG = new THREE.TubeGeometry(wireCurve, wirePts.length * 6, .045, 6, false);
+      var wireMesh = new THREE.Mesh(wireG, M.darkMetal);
+      wireMesh.castShadow = true;
+      b.attach(wireMesh);
     }
     var lampDefs = [[-20, 18, 0, false], [20, 18, Math.PI, false], [-20, -18, 0, true], [20, -18, Math.PI, false]];
     for (var lmi = 0; lmi < 4; lmi++) {
@@ -1046,93 +1012,13 @@ window.BrixCity = (function () {
       b.solidR(ld[0], ld[1], .35, .35, 0, 6.4);
     }
 
-    /* ================= ПРОПСЫ (порт PROPS) ================= */
-    /* бочки */
-    var bSpots = [[36, 36], [36.8, 36.4], [36.2, 37.2], [-30, -24], [10, -30], [48, 52], [49, 52.6], [-44, 16], [26, 14], [-6, 18],
-      [-36, 52], [22, 58], [54, -12], [-14, -30]];
-    for (var bsi = 0; bsi < bSpots.length; bsi++) {
-      var nB = 1 + Math.floor(rng() * 3);
-      for (var bi3 = 0; bi3 < nB; bi3++) {
-        var tipped = rng() < .25;
-        var bx2 = bSpots[bsi][0] + rr(-.7, .7), bz2 = bSpots[bsi][1] + rr(-.7, .7);
-        if (tipped) b.cyl(M.rust, .32, .32, .92, 12, bx2, .33, bz2, { rx: Math.PI / 2, ry: rng() * 3, rz: rng() * 3 });
-        else b.cyl(M.rust, .32, .32, .92, 12, bx2, .46, bz2, { ry: rng() * 3, rz: rr(-.04, .04) });
-      }
-      b.solidR(bSpots[bsi][0], bSpots[bsi][1], 1.8, 1.8, 0, 1);
-    }
-    /* ящики */
-    var cSpots = [[12, 14], [-14, 12], [32, 24], [42, 36], [-32, 2], [-22, -28], [46, 50], [14, 56], [-40, 30], [8, -16]];
-    for (var csi = 0; csi < cSpots.length; csi++) {
-      var nC = 1 + Math.floor(rng() * 3);
-      for (var ci2 = 0; ci2 < nC; ci2++) {
-        var stackUp = ci2 > 0 && rng() < .5;
-        b.box(M.wood, .9, .9, .9,
-          cSpots[csi][0] + rr(-.8, .8), .45 + (stackUp ? .9 : 0), cSpots[csi][1] + rr(-.8, .8),
-          { ry: rng() * 3, rz: rr(-.03, .03) });
-      }
-      b.solidR(cSpots[csi][0], cSpots[csi][1], 2, 2, 0, nC > 1 ? 1.8 : .9);
-    }
-    /* шины */
-    var tSpots = [[22, 22], [-16, -20], [40, 48], [54, 36], [-42, 22], [8, 40], [-28, 40], [30, -14]];
-    for (var tsi = 0; tsi < tSpots.length; tsi++) {
-      var nT = 1 + Math.floor(rng() * 3);
-      for (var ti = 0; ti < nT; ti++) {
-        var tor = new THREE.TorusGeometry(.34, .14, 8, 16);
-        _e.set(Math.PI / 2, 0, rng() * 3, 'YXZ'); _q.setFromEuler(_e);
-        _p.set(tSpots[tsi][0] + rr(-.03, .03), .14 + ti * .27, tSpots[tsi][1] + rr(-.03, .03));
-        _s1.set(1, 1, 1); _m.compose(_p, _q, _s1); tor.applyMatrix4(_m);
-        b.push(tor, M.rubber);
-      }
-      if (rng() < .5) {
-        var tor2 = new THREE.TorusGeometry(.34, .14, 8, 16);
-        _e.set(1.25, 0, rng() * 3, 'YXZ'); _q.setFromEuler(_e);
-        _p.set(tSpots[tsi][0] + .55, .42, tSpots[tsi][1] + .2);
-        _s1.set(1, 1, 1); _m.compose(_p, _q, _s1); tor2.applyMatrix4(_m);
-        b.push(tor2, M.rubber);
-      }
-    }
-    /* мусорные контейнеры */
-    for (var dxi = 0; dxi < 2; dxi++) {
-      var dDef = [[44, 50, .2], [-16, 58, -.4]][dxi];
-      b.box(M.rustGreen, 1.9, 1.15, 1.15, dDef[0], .75, dDef[1], { ry: dDef[2] });
-      b.box(M.rust, 1.95, .08, 1.2, dDef[0], 1.36, dDef[1] - .1, { rx: -.35, ry: dDef[2] });
-      b.solidR(dDef[0], dDef[1], 2.1, 1.4, 0, 1.4);
-    }
-    /* мешки с мусором */
-    var bagSpots = [[44, 50], [-16, 58], [46, 51], [-14, 57]];
-    for (var bgi = 0; bgi < 16; bgi++) {
-      var sp2 = bagSpots[bgi % 4];
-      b.sphere(M.trashBag, .32 * rr(.8, 1.3), sp2[0] + rr(-1.6, 1.6), .22, sp2[1] + rr(-1.4, 1.4));
-    }
-    /* поддоны */
-    var palSpots = [[-30, 16, .3], [16, -24, -.2], [34, 52, .8], [-8, 26, .1], [48, 38, -.6]];
-    for (var psi = 0; psi < palSpots.length; psi++) {
-      var ps = palSpots[psi];
-      for (var pp = 0; pp < 5; pp++) b.box(M.wood, 1.2, .04, .14, ps[0], .12, ps[1] - .5 + pp * .25, { ry: ps[2] });
-      for (var pq = 0; pq < 3; pq++) b.box(M.wood, .12, .1, 1.1, ps[0] - .5 + pq * .5, .05, ps[1], { ry: ps[2] });
-      b.solidR(ps[0], ps[1], 1.4, 1.4, 0, .25);
-    }
-    /* кабели-бобины */
-    for (var spi = 0; spi < 2; spi++) {
-      var sp3 = [[-26, 10], [12, -30]][spi];
-      b.cyl(M.wood, .6, .6, .08, 14, sp3[0] - .3, .6, sp3[1], { rz: Math.PI / 2 });
-      b.cyl(M.wood, .6, .6, .08, 14, sp3[0] + .3, .6, sp3[1], { rz: Math.PI / 2 });
-      b.cyl(M.wood, .24, .24, .55, 10, sp3[0], .6, sp3[1], { rz: Math.PI / 2 });
-      b.solidR(sp3[0], sp3[1], 1.3, 1.3, 0, .95);
-    }
-    /* трубы у дороги */
-    b.push(new THREE.TorusGeometry(.42, .17, 8, 14), M.concrete);
-    /* тачка (44,36) */
-    b.box(M.darkMetal, .6, .05, .9, 44, .55, 36, { ry: .6, rz: .06 });
-    b.box(M.darkMetal, .6, .5, .04, 44, .8, 35.55, { ry: .6 });
-    b.box(M.darkMetal, .6, .5, .04, 44, .8, 36.45, { ry: .6 });
-    b.box(M.darkMetal, .04, .5, .9, 43.7, .8, 36, { ry: .6 });
-    b.box(M.darkMetal, .04, .5, .9, 44.3, .8, 36, { ry: .6 });
-    b.cyl(M.rubber, .08, .08, .08, 10, 43.75, .08, 35.65);
-    b.cyl(M.rubber, .08, .08, .08, 10, 44.25, .08, 35.65);
-    b.cyl(M.rubber, .08, .08, .08, 10, 43.75, .08, 36.35);
-    b.cyl(M.rubber, .08, .08, .08, 10, 44.25, .08, 36.35);
-    b.solidR(44, 36, 1, 1.2, 0, 1.05);
+    /* ================= ПРОПСЫ (порт PROPS) =================
+       ✅ v0.9.0 ЧИСТКА МУСОРА (просьба владельца): бочки, ящики, шины
+       (колёса), мусорные контейнеры, мешки с мусором, поддоны,
+       кабели-бобины, труба, тачка, доски-обрезки и мелкий мусор
+       (бумага/бутылки/банки — 146 объектов) УДАЛЕНЫ. Осталась уличная
+       инфраструктура: конусы, гидрант, знак, барьеры, кондиционеры,
+       афиши и обломки руин */
     /* конусы */
     var coneSpots = [[2, 33], [-3, 33], [34, 27], [38, 33], [12, 60], [20, 60], [-34, 20], [-34, 26]];
     for (var coi = 0; coi < 8; coi++) {
@@ -1172,12 +1058,7 @@ window.BrixCity = (function () {
       var pm = new THREE.MeshStandardMaterial({ map: pd.tex, roughness: .9 });
       b.push(makePlane(pm, 1, 1.4, pd.x, pd.y, pd.z, pd.ry), pm);
     }
-    /* доски-обрезки у стен */
-    b.box(M.wood, .18, 2.6, .05, -47.5, 1.2, -8.6, { rx: .25, rz: .1 });
-    b.box(M.wood, .18, 2.4, .05, -47.2, 1.1, -8.6, { rx: .3, rz: -.06 });
-    b.box(M.wood, .18, 2.8, .05, 21.2, 1.3, 40, { rx: .28, rz: .08 });
-    b.box(M.wood, .18, 2.2, .05, -13, 1, 47.6, { rx: .3, ry: .4, rz: .1 });
-    b.box(M.wood, .18, 2.5, .05, 41, 1.2, 54.6, { rx: .26, rz: -.08 });
+    /* ✅ v0.9.0: доски-обрезки у стен УДАЛЕНЫ (мусор) */
     /* камни и кирпичи (кучи) */
     var piles = [[-49, -18, 3.5], [-17, 52, 4], [16, 62, 2.6], [6, -35, 2.6], [-24, -33, 2.6], [40, 54, 2.2], [-10, 47, 2.6],
       [52, -36, 2.2], [0, -44, 3], [-54, 44, 2.6], [30, 20, 2], [-44, -30, 2.4]];
@@ -1201,22 +1082,8 @@ window.BrixCity = (function () {
       }
       if (pile[2] > 3) b.solidR(pile[0], pile[1], pile[2] * 1.2, pile[2] * 1.2, 0, 1.2);
     }
-    /* бумага / бутылки / банки */
-    for (var ppi = 0; ppi < 90; ppi++) {
-      var papG = new THREE.PlaneGeometry(.22, .3);
-      b.place(papG, rr(-56, 56), .03, rr(-44, 62), -Math.PI / 2 + rr(-.08, .08), 0, rng() * 3);
-      b.push(papG, M.paper);
-    }
-    for (var bti = 0; bti < 26; bti++) {
-      var lying = rng() < .6;
-      b.cyl(M.bottle, .035, .04, .22, 8, rr(-50, 50), lying ? .04 : .11, rr(-40, 60),
-        { rx: lying ? Math.PI / 2 : 0, ry: rng() * 3, rz: lying ? rng() * 3 : 0 });
-    }
-    for (var cni = 0; cni < 30; cni++) {
-      var lying2 = rng() < .7;
-      b.cyl(M.canRed, .04, .04, .12, 8, rr(-50, 50), lying2 ? .04 : .06, rr(-40, 60),
-        { rx: lying2 ? Math.PI / 2 : 0, ry: rng() * 3, rz: lying2 ? rng() * 3 : 0 });
-    }
+    /* ✅ v0.9.0: бумага / бутылки / банки (146 объектов мелкого мусора)
+       УДАЛЕНЫ — из-за них город казался свалкой и проседал FPS */
 
     /* ================= ПАВИЛЬОН «АВТОМАТЫ · 24Ч» ================= */
     var PV = { x: -46, z: 44, w: 8, d: 6, h: 3.4, t: .25 };
@@ -1389,45 +1256,10 @@ window.BrixCity = (function () {
     makeVending(PV.x + 1.6, PV.z + PV.d / 2 - .62, 0, 'OUT...', '---', 'med', true);
     makeVending(PV.x - PV.w / 2 + .62, PV.z - 1.1, Math.PI / 2, 'OUT...', '---', 'med', true);
 
-    /* ================= КУСТЫ И СУХИЕ ДЕРЕВЬЯ ВНУТРИ СТЕН ================= */
-    var bushTexture = mkTex(bushCanvas());
-    var bushMatC = new THREE.MeshStandardMaterial({ map: bushTexture, alphaTest: .35, side: THREE.DoubleSide, roughness: 1 });
-    var bushGeos = [];
-    var bushCol = new THREE.Color();
-    var placedBush = 0, triesB = 0;
-    while (placedBush < 140 && triesB < 900) {
-      triesB++;
-      var bx5 = rr(-60, 60), bz5 = rr(-46, 64);
-      if (Math.abs(bx5) < 29 && bz5 > -23 && bz5 < 23 && rng() < .9) continue;
-      var blocked5 = false;
-      for (var sI5 = 0; sI5 < b.solids.length; sI5++) {
-        var ss5 = b.solids[sI5];
-        if (bx5 > ss5.minX - .4 && bx5 < ss5.maxX + .4 && bz5 > ss5.minZ - .4 && bz5 < ss5.maxZ + .4) { blocked5 = true; break; }
-      }
-      if (blocked5) continue;
-      bushCol.setHSL(.1, rr(.2, .35), rr(.35, .5));
-      var bg1 = new THREE.PlaneGeometry(1.5 * rr(.6, 1.4), 1.4 * rr(.6, 1.4));
-      b.place(bg1, bx5, .7, bz5, 0, rng() * 3, 0);
-      var bg2 = new THREE.PlaneGeometry(1.5 * rr(.6, 1.4), 1.4 * rr(.6, 1.4));
-      b.place(bg2, bx5, .7, bz5, 0, rng() * 3 + Math.PI / 2, 0);
-      /* вершинные цвета — кусты разные по тону, как в оригинале */
-      [bg1, bg2].forEach(function (bgg) {
-        var cnt = bgg.attributes.position.count, arr = new Float32Array(cnt * 3);
-        for (var vi = 0; vi < cnt; vi++) { arr[vi * 3] = bushCol.r; arr[vi * 3 + 1] = bushCol.g; arr[vi * 3 + 2] = bushCol.b; }
-        bgg.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-      });
-      bushGeos.push(bg1); bushGeos.push(bg2);
-      placedBush++;
-    }
-    if (bushGeos.length) {
-      var bushMesh = new THREE.Mesh(mergeGeosBush(bushGeos),
-        new THREE.MeshStandardMaterial({
-          map: bushTexture, alphaTest: .35, side: THREE.DoubleSide,
-          roughness: 1, vertexColors: true
-        }));
-      bushMesh.castShadow = false; bushMesh.receiveShadow = false;
-      b.attach(bushMesh);
-    }
+    /* ✅ v0.9.0 КУСТЫ ВНУТРИ СТЕН УДАЛЕНЫ (просьба владельца «убери
+       кусты»): 140 кустов-плоскостей больше не растут на улицах и во
+       дворах «МИРНОГО». Сухая растительность осталась только в пустыне
+       (world.js ставит кусты по всему биому) */
 
     /* ================= СБОРКА: слить примитивы по материалам ================= */
     var group = new THREE.Group(); group.name = 'BrixCity';
@@ -1495,14 +1327,24 @@ window.BrixCity = (function () {
     planned = true;
     spot = null;
     var T = window.BrixTerrain;
-    if (!T || window.BRIX_PVP || !T.cityPad) return spot;
+    if (!T || window.BRIX_PVP || !T.cityPad) {
+      console.warn('[BrixCity] план: террейн/город не готов (T=' + !!T +
+        ', PVP=' + !!window.BRIX_PVP + ', cityPad=' + !!(T && T.cityPad) + ')');
+      return spot;
+    }
     var pad = T.cityPad();
-    if (!pad) return spot;
+    if (!pad) {
+      console.warn('[BrixCity] план: место под город НЕ НАЙДЕНО на этой карте' +
+        ' (слишком много воды / нет лесного биома) — город не строится');
+      return spot;
+    }
     var rng = rngFrom(7701 + seedOff());
     spot = {
       x: pad.x, z: pad.z, y: pad.y,
       rot: Math.floor(rng() * 4) * Math.PI / 2
     };
+    console.log('[BrixCity] план: площадка найдена ' + spot.x + ' : ' + spot.z +
+      (pad.pass ? ' (проход ' + pad.pass + '/4)' : ''));
     return spot;
   }
 

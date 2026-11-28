@@ -144,6 +144,24 @@ window.BrixItems = {
     id: 'pumpkin', name: 'Тыква', nameEn: 'Pumpkin',
     icon: BrixAx('assets/icons/pumpkin.png'), stackable: true, stack: 10, tool: 'pumpkin'
   },
+  /* ✅ v0.8.0 ГРИБ (модель пользователя mushroom.glb →
+     assets/models/mushroom.glb, иконка — рендер самой модели
+     mushroom.png): растёт в ЛЕСУ (world.js, сбор по F). В хотбаре
+     ЛКМ — СЪЕСТЬ: мгновенно +15 ХП, гриб расходуется (как тыква).
+     Стакается по 10 */
+  mushroom: {
+    id: 'mushroom', name: 'Гриб', nameEn: 'Mushroom',
+    icon: BrixAx('assets/icons/mushroom.png'), stackable: true, stack: 10, tool: 'mushroom'
+  },
+  /* ✅ v0.8.0 МУХОМОР (модель пользователя mushroom__simple_tutorial.glb
+     → assets/models/mushroom_fly.glb, иконка — рендер самой модели
+     mushroom_fly.png): растёт в ЛЕСУ рядом с обычными грибами
+     (world.js, сбор по F). В хотбаре ЛКМ — СЪЕСТЬ: ЯДОВИТ! −15 ХП
+     (до 5 ХП — не убивает), мухомор расходуется. Стакается по 10 */
+  flyAgaric: {
+    id: 'flyAgaric', name: 'Мухомор', nameEn: 'Fly Agaric',
+    icon: BrixAx('assets/icons/mushroom_fly.png'), stackable: true, stack: 10, tool: 'flyAgaric'
+  },
   /* ✅ v0.4.7 ПЛАН СТРОИТЕЛЯ — живёт В ИНВЕНТАРЕ (не в хотбаре):
      открой инвентарь (E) и КЛИКНИ по плану — он в руках (синий ватман),
      дальше Z — меню строительства (фундамент/стена/потолок),

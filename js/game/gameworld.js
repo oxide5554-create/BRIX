@@ -492,6 +492,7 @@ window.BrixGameWorld = (function () {
        рук из консоли (F12): BrixHands.syringe.root, .currentWeapon,
        .setWeapon('syringe'), .playSyringe() и т.д. */
     var decor = null;   // деревья/кусты/камни (из buildDecor)
+    var curViewDist = 0;   /* ✅ v0.9.0: применённая дальность прорисовки (0 = ещё не применяли) */
     var terrain = null; // для отсечения ударов через рельеф
     var toolCooldown = 0;
 
@@ -1196,6 +1197,18 @@ window.BrixGameWorld = (function () {
                сервер — авторитет: 'vineTake' → 'vineUpd', отказ — 'vineDeny') */
             e.preventDefault();
             BrixVines.take(BrixVines.nearest(camera.position, 4.2));
+          } else if (decor && decor.mushAim && decor.mushAim(camera.position, 3.4) >= 0) {
+            /* ✅ v0.8.0: F у ГРИБА — сорвать (обычный «+15 ХП при поедании»
+               / мухомор ЯДОВИТЫЙ «−15 ХП»). Гриб в инвентарь; флора —
+               сервер не синхронизирует (как трава). Вырастает сам */
+            e.preventDefault();
+            var mushIdx = decor.mushAim(camera.position, 3.4);
+            var mushGot = decor.mushPick(mushIdx);
+            if (mushGot) {
+              inventory.addItem(mushGot.item, 1);
+              inventory.showPickup(mushGot.item, 1);
+              BrixSfx.play('chop1', { volume: 0.3, rate: 1.55 });   // хруст
+            }
           } else if (window.BrixCity && BrixCity.isReady() && BrixCity.vendNear(controls.position, 3.0)) {
             /* ✅ v0.7.0 ГОРОД: F у АВТОМАТА — окно магазина
                (оружие / тыквы-шприцы-патроны, оплата ломом) */
@@ -1603,6 +1616,13 @@ window.BrixGameWorld = (function () {
     function findTreeByHit(hitObj, instanceId) {
       if (!decor) return null;
       if (decor.treeMeshes && decor.treeMeshes.indexOf(hitObj) >= 0) {
+        /* ✅ v0.8.0: у каждого вида деревьев СВОЙ InstancedMesh-набор —
+           instanceId луча — индекс ВНУТРИ вида (recList хранится в
+           userData меша, см. world.js). Для старой одиночной модели
+           ели recList не нужен — работает как раньше */
+        if (hitObj.userData && hitObj.userData.recList) {
+          return hitObj.userData.recList[instanceId] || null;
+        }
         return decor.trees[instanceId] || null;
       }
       return null;
@@ -1626,20 +1646,31 @@ window.BrixGameWorld = (function () {
 
     /* ✅ удар топором по дереву. Дерево содержит 56–80 древесины
        (world.js), топор снимает свою норму за удар (каменный 2,
-       железный 4); когда дерево «пустое» — оно падает */
+       железный 4); когда дерево «пустое» — оно падает.
+       ✅ v0.9.0 ФИКС «НАБИЛ 3000 ДЕРЕВА, А ОНО НЕ ЛОМАЕТСЯ»:
+       1) если остаток когда-то стал NaN/undefined (конфликт с
+          серверным снимком из старого world-objs.json), сравнение
+          «<= 0» всегда ложно — дерево вечно живое. Ставим запас 64;
+       2) считаем УДАРЫ: после 45 ударов дерево падает в любом случае
+          (56–80 древесины по 2–4 за удар = максимум 40 ударов);
+       3) fell уходит на сервер, и сервер ему ДОВЕРЯЕТ (см. server.js). */
+    var TREE_MAX_HITS = 45;
     function hitTree(rec, tool) {
       if (!rec || rec.state === 'falling' || rec.state === 'fallen' || rec.state === 'gone') return;
+      if (rec.woodLeft === undefined || !isFinite(rec.woodLeft)) rec.woodLeft = 64;
       rec.shakeT = 0.35;
       if (rec.state === 'alive') rec.state = 'shake';
       BrixSfx.play('chop1', { volume: 0.9 });
       var wood = tool === 'ironAxe' ? IRON_AXE_WOOD : STONE_AXE_WOOD;
       // не снять больше, чем в дереве осталось
-      if (rec.woodLeft !== undefined && rec.woodLeft < wood) wood = Math.max(rec.woodLeft, 0);
+      if (rec.woodLeft < wood) wood = Math.max(rec.woodLeft, 0);
       inventory.addItem('wood', wood);
       inventory.showPickup('wood', wood);
-      if (rec.woodLeft !== undefined) rec.woodLeft -= wood;
+      rec.woodLeft -= wood;
+      rec.hits = (rec.hits || 0) + 1;
       var fell = 0;
-      if (rec.woodLeft <= 0) {
+      if (rec.woodLeft <= 0 || rec.hits >= TREE_MAX_HITS) {
+        rec.woodLeft = 0;
         rec.state = 'falling';
         rec.fallT = 0;
         rec.fallDir = Math.random() > 0.5 ? 1 : -1;
@@ -3620,6 +3651,61 @@ window.BrixGameWorld = (function () {
       }
     }
 
+    /* ============================================================
+       ✅ v0.8.0 ГРИБЫ (собранные по F в лесу, world.js):
+       · ГРИБ (обычный) — ЛКМ в хотбаре: СЪЕСТЬ, мгновенно +15 ХП
+         (как тыква, но чуть сильнее), гриб расходуется;
+       · МУХОМОР — ЛКМ: ЯДОВИТ! −15 ХП (но не ниже 5 ХП — насмерть
+         не убивает), мухомор расходуется. В серверном режиме хп
+         подтверждает сервер (для яда — локально, сервер пришлёт
+         свою цифру следующим событием).
+       Кулдаун 2.5 с — общая защита от спама поедания.
+       ============================================================ */
+    var MUSH_HEAL = 15, MUSH_POISON = 15, MUSH_CD = 2.5;
+    var mushCd = 0;
+    function useMushroom(kind) {
+      if (mushCd > 0) return;
+      var s = inventory.slots[inventory.activeSlot];
+      if (!s || !s.item || s.item.tool !== kind) return;
+      if (kind === 'mushroom' && myHp >= PLAYER_MAX_HP - 0.5) {
+        try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
+          ? 'Health is already full' : 'Здоровье уже полное', 3); } catch (eTm) {}
+        return;
+      }
+      mushCd = MUSH_CD;
+      inventory.removeCount(inventory.activeSlot, 1);   // гриб съеден
+      BrixSfx.play('chop1', { volume: 0.28, rate: 1.5 });   // хруст
+      if (kind === 'mushroom') {
+        setMyHp(Math.min(PLAYER_MAX_HP, myHp + MUSH_HEAL));
+        try { if (window.BrixHud) BrixHud.toast(
+          BrixState.data.lang === 'en' ? '+15 HP' : '+15 ХП', 2.5); } catch (eTm2) {}
+        if (BrixNet.mode === 'server') {
+          BrixNet.send({ t: 'heal', n: MUSH_HEAL });
+        } else if (BrixNet.mode === 'tabs') {
+          BrixNet.send({ t: 'phit', tid: BrixNet.id, hp: Math.round(myHp),
+            kind: 'heal', by: '' });
+        }
+      } else {
+        /* мухомор: −15 ХП, но НЕ НИЖЕ 5 — отравиться насмерть нельзя.
+           ✅ v0.9.0 ФИКС «ХП УШЛО И ВЕРНУЛОСЬ»: в серверном режиме урон
+           раньше был только ЛОКАЛЬНЫМ — сервер про яд не знал, его hp
+           оставался старым, и любое следующее событие хп от сервера
+           (падение, лечение, мороз) «возвращало» здоровье обратно.
+           Теперь яд уезжает на сервер (case 'poison' в server.js), и
+           сервер разсылает подтверждённое хп ВСЕМ — остаток ЯДОВИТЫЙ */
+        var dmg = Math.min(MUSH_POISON, Math.max(0, myHp - 5));
+        setMyHp(myHp - dmg);
+        try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
+          ? 'Poison! -15 HP' : 'Отравление! −15 ХП', 3); } catch (eTm3) {}
+        if (BrixNet.mode === 'server') {
+          BrixNet.send({ t: 'poison', d: Math.round(dmg) });
+        } else if (BrixNet.mode === 'tabs') {
+          BrixNet.send({ t: 'phit', tid: BrixNet.id, hp: Math.round(myHp),
+            kind: 'poison', by: '' });
+        }
+      }
+    }
+
     /** бросок С4 (ЛКМ с блоком в руках): убрать предмет, жест, физика */
     function throwC4() {
       if (c4Cooldown > 0) return;
@@ -3988,6 +4074,7 @@ window.BrixGameWorld = (function () {
       }
       if (syrCd > 0) syrCd -= dt;   // ✅ v0.4.46: кулдаун шприца
       if (pumCd > 0) pumCd -= dt;   // ✅ v0.5.21: кулдаун поедания тыквы
+      if (mushCd > 0) mushCd -= dt;   // ✅ v0.8.0: кулдаун поедания грибов
       tickTracers(dt);
       /* ✅ v0.5.5: дыры/пыль/вспышки тикают в любом мире */
       if (window.BrixFx) BrixFx.tick(dt);
@@ -4032,6 +4119,9 @@ window.BrixGameWorld = (function () {
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'syringe') { useSyringe(); return; }
         /* ✅ v0.5.21: ТЫКВА в руках — СЪЕСТЬ (+12 хп, без анимации) */
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'pumpkin') { usePumpkin(); return; }
+        /* ✅ v0.8.0: ГРИБ/МУХОМОР в руках — СЪЕСТЬ (+15 / −15 хп) */
+        if (c4Sel && c4Sel.item && c4Sel.item.tool === 'mushroom') { useMushroom('mushroom'); return; }
+        if (c4Sel && c4Sel.item && c4Sel.item.tool === 'flyAgaric') { useMushroom('flyAgaric'); return; }
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'c4') { throwC4(); return; }
         if (revSlot() || sgSlot() || rifleSlot() || tpSlot() || rv3xSlot()) tryShoot();
         else hitWithTool();
@@ -4061,6 +4151,9 @@ window.BrixGameWorld = (function () {
       if (!s || !s.item) return false;
       if (s.item.tool === 'syringe') { useSyringe(); return true; }
       if (s.item.tool === 'pumpkin') { usePumpkin(); return true; }
+      /* ✅ v0.8.0: грибы — двойной тап по слоту на телефоне */
+      if (s.item.tool === 'mushroom') { useMushroom('mushroom'); return true; }
+      if (s.item.tool === 'flyAgaric') { useMushroom('flyAgaric'); return true; }
       return false;
     };
 
@@ -5286,8 +5379,22 @@ window.BrixGameWorld = (function () {
             }
           }
 
-          // деревья: тряска и падение
-          if (decor) decor.tick(dt);
+          // деревья: тряска и падение (+ ✅ v0.9.0 LOD — игрок уходит в tick)
+          if (decor) decor.tick(dt, controls.position);
+
+          /* ✅ v0.9.0 ДАЛЬНОСТЬ ПРОРИСОВКИ МИРА (слайдер в настройках →
+             ГРАФИКА): применяется на лету, без перезахода —
+             · camera.far = дальность + 250 (небо масштабируется сам);
+             · туман густеет так, чтобы край мира не был виден (env);
+             · деревья/руды/трава/грибы за дальностью СКРЫВАЮТСЯ (LOD). */
+          var vdNow = (BrixState.data.settings && BrixState.data.settings.viewDist) || 700;
+          if (vdNow !== curViewDist) {
+            curViewDist = vdNow;
+            camera.far = vdNow + 250;
+            camera.updateProjectionMatrix();
+            if (env && env.setViewDist) env.setViewDist(vdNow);
+            if (decor && decor.setViewDist) decor.setViewDist(vdNow);
+          }
 
           // ✅ v0.4.6: призрак постройки, кулдаун установки, подсказка плана
           if (window.BrixBuilding) BrixBuilding.tick(dt);

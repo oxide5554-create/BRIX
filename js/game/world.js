@@ -120,6 +120,12 @@ window.BrixWorld = (function () {
     mesh.renderOrder = -10;
     scene.add(mesh);
 
+    /* ✅ v0.9.0 ДАЛЬНОСТЬ ПРОРИСОВКИ: небосвод — сфера 1600 м. Когда
+       игрок уменьшает дальность в настройках (камера.far < 1600), сфера
+       ЗАЛЕЗАЕТ за дальнюю плоскость и отсекается — вместо неба серый фон.
+       Масштабируем небосвод под camera.far (в tick ниже) */
+    var skyScale = 1;
+
     /* ✅ ЗВЁЗДЫ — Points на верхней полусфере, ночью проявляются,
        в хмуро прячутся за тучами; медленно вращаются */
     var starGeo = new THREE.BufferGeometry();
@@ -211,7 +217,9 @@ window.BrixWorld = (function () {
       transparent: true,
       opacity: 0.46,
       depthWrite: false,
-      fog: false,
+      /* ✅ v0.9.0: облака в тумане — при малой дальности они плавно
+         тонут в дымке, а не обрываются по краю даль плоскости */
+      fog: true,
       side: THREE.DoubleSide
     });
     for (var i = 0; i < 20; i++) {
@@ -239,7 +247,7 @@ window.BrixWorld = (function () {
       transparent: true,
       opacity: 0,
       depthWrite: false,
-      fog: false,
+      fog: true,                 /* ✅ v0.9.0: тучи тоже тонут в дымке */
       side: THREE.DoubleSide
     });
     for (var j = 0; j < 11; j++) {
@@ -264,6 +272,12 @@ window.BrixWorld = (function () {
     return {
       tick: function (camera) {
         mesh.position.copy(camera.position);
+        /* ✅ v0.9.0: небосвод всегда чуть внутри дальней плоскости камеры */
+        var wantScale = Math.max(0.25, Math.min(1, (camera.far * 0.94) / 1600));
+        if (Math.abs(wantScale - skyScale) > 0.01) {
+          skyScale = wantScale;
+          mesh.scale.setScalar(skyScale);
+        }
         var i2;
         for (i2 = 0; i2 < clouds.children.length; i2++) {
           var c1 = clouds.children[i2];
@@ -279,15 +293,28 @@ window.BrixWorld = (function () {
         /* ✅ v0.7.0 птицы из файла города: кружат над игроком,
            машут крыльями (пульс scale.y) — как в «МИРНОМ» */
         var tB = performance.now() * 0.001;
+        /* ✅ v0.9.0: над городом птиц НЕТ (просьба владельца «убрать
+           летающие объекты из центра города») — птицы кружат вокруг
+           камеры, прячем их, пока камера в радиусе 110 м от города */
+        var birdsOff = false;
+        var cityRef = window.__brixCity;
+        if (cityRef) {
+          var bdx = camera.position.x - cityRef.x;
+          var bdz = camera.position.z - cityRef.z;
+          birdsOff = (bdx * bdx + bdz * bdz) < 110 * 110;
+        }
+        var invS = 1 / skyScale;   /* птицы — дети небосвода: компенсируем масштаб */
         for (i2 = 0; i2 < birds.length; i2++) {
           var brd = birds[i2], u = brd.userData;
+          brd.visible = !birdsOff;
+          if (birdsOff) continue;
           u.a += u.sp * 0.016; u.fl += 0.016 * 9;
           brd.position.set(
             Math.cos(u.a) * u.rad,
             u.h + Math.sin(tB * 0.5 + u.rad) * 2,
             Math.sin(u.a) * u.rad
           );
-          brd.scale.y = 1.1 * (0.55 + 0.45 * Math.abs(Math.sin(u.fl)));
+          brd.scale.set(2.2 * invS, 1.1 * (0.55 + 0.45 * Math.abs(Math.sin(u.fl))) * invS, 1);
         }
       },
       /* ✅ v0.4.51: сюда каждый кадр пишет BrixEnvironment */
@@ -441,6 +468,21 @@ window.BrixWorld = (function () {
   // ✅ v0.2.10: деревья и жилы больше не имеют «здоровья в ударах» —
   // у них ЗАПАС РЕСУРСА (woodLeft / left), который снимают инструменты
   var TREE_MODEL_URL = 'assets/models/pine_tree.glb';
+  /* ✅ v0.8.0 ПРЕОБРАЖЕНИЕ МИРА (модели пользователя):
+     · tree_lowpoly.glb — лиственное дерево (из tree_low_poly_lowpoly.glb:
+       в файле было 2 дерева — «Tree 2» УДАЛЕНА по просьбе владельца);
+     · palm.glb — финиковая палмa (date_palm.glb) — растёт в ПУСТЫНЕ,
+       ломается КАК ДЕРЕВЬЯ (древесина, падение, синхронизация);
+     · fern.glb — папоротник (paporotnik) — подлесок леса, декорация;
+     · mushroom.glb + mushroom_fly.glb — грибы (обычный + мухомор),
+       сбор по F: обычный +15 ХП, мухомор ЯДОВИТ (−15 ХП) */
+  var TREE2_MODEL_URL = 'assets/models/tree_lowpoly.glb';
+  var PALM_MODEL_URL = 'assets/models/palm.glb';
+  var FERN_MODEL_URL = 'assets/models/fern.glb';
+  var MUSHROOM_URLS = {
+    mushroom: 'assets/models/mushroom.glb',
+    flyAgaric: 'assets/models/mushroom_fly.glb'
+  };
   var ORE_MODELS = {
     iron: 'assets/models/ore_iron.glb',      // silver ore = железо
     sulfur: 'assets/models/ore_sulfur.glb',  // gold ore = сера
@@ -475,6 +517,10 @@ window.BrixWorld = (function () {
    * Из загруженной GLB-модели достаём меши и сдвигаем их так,
    * чтобы ОСНОВАНИЕ модели (min.y) было в (0,0,0) по центру.
    * Возвращает { parts: [{geo, mat}], size } — size до сдвига.
+   * ✅ v0.8.0: у моделей из Sketchfab встречаются NaN-вершины —
+   * boundingSphere становится NaN, и three.js ПОЛНОСТЬЮ отсекает
+   * меш при отрисовке (пальма date_palm.glb не была видна вообще).
+   * Чистим position (NaN/Infinity → 0) перед расчётом границ.
    */
   function extractParts(group) {
     var box = new THREE.Box3().setFromObject(group);
@@ -485,10 +531,27 @@ window.BrixWorld = (function () {
     group.traverse(function (o) {
       if (o.isMesh && o.geometry) {
         o.geometry.applyMatrix4(shift);
+        /* чистка NaN-вершин (до вычисления bounding-объёмов!) */
+        var pa = o.geometry.attributes.position;
+        if (pa) {
+          var arr = pa.array, fixed = 0;
+          for (var vi = 0; vi < arr.length; vi++) {
+            if (!isFinite(arr[vi])) { arr[vi] = 0; fixed++; }
+          }
+          if (fixed) {
+            pa.needsUpdate = true;
+            console.warn('[BrixWorld] модель: заменено NaN-вершин: ' + fixed);
+          }
+        }
+        o.geometry.computeBoundingBox();
         o.geometry.computeBoundingSphere();
         parts.push({ geo: o.geometry, mat: o.material });
       }
     });
+    /* страховка: если размер всё же не конечный — не даём NaN масштабу */
+    if (!isFinite(size.y) || size.y <= 0.001) size.y = 1;
+    if (!isFinite(size.x) || size.x <= 0.001) size.x = 1;
+    if (!isFinite(size.z) || size.z <= 0.001) size.z = 1;
     return { parts: parts, size: size };
   }
 
@@ -527,10 +590,17 @@ window.BrixWorld = (function () {
     var i;
     var decorDisposables = [];
 
-    /* ---- 0. 3D-модели: ёлка + 3 руды (GLB) ---- */
+    /* ---- 0. 3D-модели: ёлка + лиственное + пальма + 3 руды (GLB) ---- */
     var treeGlb = await loadModel(TREE_MODEL_URL);
     var treeModel = extractParts(treeGlb);
     await yieldProgress(0.08);
+    await nextFrame();
+    /* ✅ v0.8.0: ещё два вида деревьев — лиственное (лес) и пальма (пустыня) */
+    var tree2Glb = await loadModel(TREE2_MODEL_URL);
+    var tree2Model = extractParts(tree2Glb);
+    var palmGlb = await loadModel(PALM_MODEL_URL);
+    var palmModel = extractParts(palmGlb);
+    await yieldProgress(0.12);
     await nextFrame();
 
     var oreGlb = {};
@@ -624,23 +694,78 @@ window.BrixWorld = (function () {
          земли — сетка ~3.5 м с линейной интерполяцией; на буграх дерево
          по heightAt ВИСЕЛО над отрисованной землёй. Ставим по сетке
          рендера (meshHeightAt, как руда) и утапливаем ствол на 0.35 м */
+      /* ✅ v0.8.0 ПРЕОБРАЖЕНИЕ МИРА: лес СМЕШАННЫЙ — ~40% лиственных
+         (tree_lowpoly.glb), остальное — ели (pine_tree.glb) */
       trees.push({
         x: x, z: z,
         y: (T.meshHeightAt ? T.meshHeightAt(x, z) : h) - 0.35,
         scale: 0.8 + rng() * 0.8,
-        rot: rng() * Math.PI * 2
+        rot: rng() * Math.PI * 2,
+        kind: rng() < 0.4 ? 'lowpoly' : 'pine'
       });
       if (i % 400 === 399) {
         await yieldProgress(0.28 + (i / treeTries) * 0.22);
         await nextFrame();
       }
     }
+
+    /* ---- 1a-bis. ✅ v0.8.0 ПАЛЬМЫ ПУСТЫНИ (palm.glb, date_palm):
+       растут ТОЛЬКО в пустыне (climateAt = 'desert') вместо части кактусов
+       — ломаются КАК ДЕРЕВЬЯ (запас древесины, падение, синхронизация
+       через decor.trees — тот же список, что у елей). Коллайдер ствола */
+    if (!window.BRIX_PVP && window.BRIX_BIOMES) {
+      var palmPlaced = 0;
+      for (var pi = 0; pi < 12000 && palmPlaced < 90; pi++) {
+        var px2 = (rng() - 0.5) * T.WORLD_SIZE * 0.9;
+        var pz2 = (rng() - 0.5) * T.WORLD_SIZE * 0.9;
+        if (!T.climateAt || T.climateAt(px2, pz2) !== 'desert') continue;
+        var ph2 = T.heightAt(px2, pz2);
+        if (ph2 < 2.6 || ph2 > 40 || slopeAt(px2, pz2) > 0.42) continue;
+        if (window.BrixRoad && BrixRoad.near(px2, pz2, 3.4)) continue;
+        if (window.BrixBarn && BrixBarn.blocks(px2, pz2)) continue;
+        if (window.BrixCity && BrixCity.blocks(px2, pz2)) continue;
+        trees.push({
+          x: px2, z: pz2,
+          y: (T.meshHeightAt ? T.meshHeightAt(px2, pz2) : ph2) - 0.3,
+          scale: 0.85 + rng() * 0.5,
+          rot: rng() * Math.PI * 2,
+          kind: 'palm'
+        });
+        palmPlaced++;
+      }
+      if (palmPlaced) console.log('[BrixWorld] пустыня: пальм ' + palmPlaced);
+    }
     await yieldProgress(0.5);
 
-    /* ---- 1b. деревья: инстансы мешей модели pine_tree.glb ---- */
-    var treeScaleK = 5.5 / Math.max(treeModel.size.y, 0.01); // высота ≈ 5.5 м
-    // ✅ v0.2.9: радиус СТВОЛА по геометрии стволовой части (для коллайдера);
-    // у модели pine_tree.glb ствол — материал «Trank», листва — «Leavs»
+    /* ---- 1b. ✅ v0.8.0 деревья: инстансы ПО ВИДАМ (ель / лиственное /
+       пальма) — у каждого вида своя модель, высота и правило «что ствол».
+       ВСЕ записи живут в ОДНОМ списке treeRecords (индекс i — для сервера:
+       world.trees[i]), а внутри вида — gi: по нему InstancedMesh ставит
+       матрицу при рубке/падении */
+    var TREE_KINDS = ['pine', 'lowpoly', 'palm'];
+    var kindCfg = {
+      pine:    { model: treeModel,  h: 5.5 },   // высота ≈ 5.5 м (как было)
+      lowpoly: { model: tree2Model, h: 6.5 },   // лиственное чуть выше ели
+      palm:    { model: palmModel,  h: 8.5 }    // финиковая пальма
+    };
+    /* что считается СТВОЛОМ (рубить можно только его):
+       · ель — материал «Trank» (TRUNK_MAT_RE, как было);
+       · лиственное — вся модель одним мешем (куст/крона вместе) — рубится
+         с любого места, модель низкополигональная;
+       · пальма — узкие высокие части (ствол и «стволик» под кроной):
+         ширина XZ / высота < 0.12, листья-вайи широкие — не рубятся */
+    function trunkPartTest(kind, part) {
+      if (kind === 'lowpoly') return true;
+      if (kind === 'palm') {
+        part.geo.computeBoundingBox();
+        var b = part.geo.boundingBox;
+        var wdt = Math.max(b.max.x - b.min.x, b.max.z - b.min.z);
+        var hgt = Math.max(b.max.y - b.min.y, 0.01);
+        return wdt / hgt < 0.12;
+      }
+      return TRUNK_MAT_RE.test((part.mat && part.mat.name) || '');
+    }
+    /* ✅ v0.2.9: радиус ствола ели по геометрии (для коллайдера) */
     var trunkRadius = 0.18;
     treeModel.parts.forEach(function (part) {
       if (!TRUNK_MAT_RE.test((part.mat && part.mat.name) || '')) return;
@@ -648,67 +773,99 @@ window.BrixWorld = (function () {
       var b = part.geo.boundingBox;
       trunkRadius = Math.max(trunkRadius, Math.max(b.max.x - b.min.x, b.max.z - b.min.z) / 2);
     });
-    var treeMeshes = trees.map(function (p, idx) {
-      dummy.position.set(p.x, p.y, p.z);
-      dummy.rotation.set(0, p.rot, 0);
-      dummy.scale.setScalar(p.scale * treeScaleK);
-      dummy.updateMatrix();
-      return dummy.matrix.clone();
+    var kindK = {};        // модель → метры (нормализация высоты вида)
+    var treeInstByKind = {}, matsByKind = {}, treeRecsByKind = {};
+    TREE_KINDS.forEach(function (kind) {
+      var recs = treeRecsByKind[kind] = trees.filter(function (p) { return p.kind === kind; });
+      treeInstByKind[kind] = [];
+      matsByKind[kind] = [];
+      if (!recs.length) return;
+      var k = kindK[kind] = kindCfg[kind].h / Math.max(kindCfg[kind].model.size.y, 0.01);
+      var mats = recs.map(function (p) {
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.rot, 0);
+        dummy.scale.setScalar(p.scale * k);
+        dummy.updateMatrix();
+        return dummy.matrix.clone();
+      });
+      matsByKind[kind] = mats;
+      treeInstByKind[kind] = kindCfg[kind].model.parts.map(function (part) {
+        var im = new THREE.InstancedMesh(part.geo, part.mat, recs.length);
+        mats.forEach(function (m, kk) { im.setMatrixAt(kk, m); });
+        im.instanceMatrix.needsUpdate = true;
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.userData.isTree = true;
+        /* список записей ЭТОГО вида: по instanceId луча достаём запись */
+        im.userData.recList = recs;
+        im.userData.isTrunkPart = trunkPartTest(kind, part);
+        scene.add(im);
+        return im;
+      });
     });
-    var treeInst = treeModel.parts.map(function (part) {
-      var im = new THREE.InstancedMesh(part.geo, part.mat, trees.length);
-      treeMeshes.forEach(function (m, k) { im.setMatrixAt(k, m); });
-      im.instanceMatrix.needsUpdate = true;
-      im.castShadow = true;
-      im.receiveShadow = true;
-      im.userData.isTree = true;
-      // ✅ v0.2.9: этот InstancedMesh — СТВОЛ (рубить можно только его)
-      im.userData.isTrunkPart = TRUNK_MAT_RE.test((part.mat && part.mat.name) || '');
-      scene.add(im);
-      return im;
-    });
+    var treeInst = TREE_KINDS.reduce(function (acc, kind) {
+      return acc.concat(treeInstByKind[kind]);
+    }, []);
     await yieldProgress(0.56);
     await nextFrame();
 
     /* записи по каждому дереву — для рубки (тряска/падение) + КОЛЛАЙДЕРЫ */
-    var treeRecords = trees.map(function (p, idx) {
+    var treeRecords = [];
+    trees.forEach(function (p) {
+      var kindRecs = treeRecsByKind[p.kind];
       var rec = {
-        i: idx,
-        x: p.x, y: p.y, z: p.z, scale: p.scale,
-        m0: treeMeshes[idx],
+        i: treeRecords.length,
+        kind: p.kind,
+        gi: kindRecs.indexOf(p) >= 0 ? kindRecs.indexOf(p) : 0,
+        x: p.x, y: p.y, z: p.z, scale: p.scale, rot: p.rot,
+        m0: matsByKind[p.kind][Math.max(kindRecs.indexOf(p), 0)],
         // ✅ v0.2.10: в дереве 56–80 древесины; топор снимает свою норму
         // за удар (каменный 2, железный 4) — когда запас кончился, падает
         woodLeft: TREE_WOOD_MIN + Math.floor(rng() * (TREE_WOOD_MAX - TREE_WOOD_MIN + 1)),
         state: 'alive',          // alive | shake | falling | fallen | gone
         shakeT: 0, fallT: 0, hideT: 0,
         fallDir: 1,
-        /* ✅ v0.5.22: климат дерева — арктические получают снежный оттенок */
-        climate: T.climateAt ? T.climateAt(p.x, p.z) : null
+        /* ✅ v0.5.22: климат дерева — арктические ели получают снег (ниже);
+           пальмы только в пустыне — без оттенков */
+        climate: p.kind === 'palm' ? null : (T.climateAt ? T.climateAt(p.x, p.z) : null)
       };
-      // коллайдер ствола: радиус геометрии ствола × масштаб дерева + запас
+      // коллайдер ствола: мировой радиус вида × масштаб дерева + запас
+      var worldR = p.kind === 'pine'
+        ? trunkRadius * kindK.pine
+        : (p.kind === 'palm' ? 0.3 : 0.34);
       var c = {
         x: p.x, z: p.z,
-        r: trunkRadius * p.scale * treeScaleK * 1.1 + 0.1,
+        r: worldR * p.scale * 1.1 + 0.1,
         kind: 'tree', active: true
       };
       colliders.push(c);
       rec.collider = c;
-      return rec;
+      treeRecords.push(rec);
     });
+    /* ✅ v0.8.0: лог состава леса — владелец видит, сколько каких деревьев */
+    (function () {
+      var cnt = { pine: 0, lowpoly: 0, palm: 0 };
+      treeRecords.forEach(function (r) { cnt[r.kind] = (cnt[r.kind] || 0) + 1; });
+      console.log('[BrixWorld] деревьев: ' + treeRecords.length + ' (елей ' +
+        cnt.pine + ', лиственных ' + cnt.lowpoly + ', пальм ' + cnt.palm + ')');
+    })();
 
     /* ✅ v0.5.22 СНЕЖНЫЕ ЕЛИ АРКТИКИ: у листвы («Leavs») свои цвета
        вершин-инстансов — инстансы в арктике белеют (иней), у кромки —
-       чуть желтее. Ствол не трогаем */
-    treeInst.forEach(function (im) {
-      if (im.userData.isTrunkPart || !im.setColorAt) return;
-      var snowC = new THREE.Color(0xeef4fa);
-      var dryC = new THREE.Color(0xd9d0a0);
-      var any = false;
-      treeRecords.forEach(function (rec, k) {
-        if (rec.climate === 'arctic') { im.setColorAt(k, snowC); any = true; }
-        else if (rec.climate === 'desert') { im.setColorAt(k, dryC); any = true; }
+       чуть желтее. Ствол не трогаем. ✅ v0.8.0: теперь по видам —
+       индекс инстанса ВНУТРИ вида (gi), у пальм климата нет */
+    TREE_KINDS.forEach(function (kind) {
+      treeInstByKind[kind].forEach(function (im) {
+        if (im.userData.isTrunkPart || !im.setColorAt) return;
+        var snowC = new THREE.Color(0xeef4fa);
+        var dryC = new THREE.Color(0xd9d0a0);
+        var any = false;
+        treeRecsByKind[kind].forEach(function (rec, k) {
+          if (rec.climate === 'arctic') { im.setColorAt(k, snowC); any = true; }
+          else if (rec.climate === 'desert') { im.setColorAt(k, dryC); any = true; }
+        });
+        if (any && im.instanceColor) im.instanceColor.needsUpdate = true;
       });
-      if (any && im.instanceColor) im.instanceColor.needsUpdate = true;
     });
 
     /* ---- 1c. ✅ v0.5.22 КАКТУСЫ ПУСТЫНИ (вайп-мир) ----
@@ -749,6 +906,7 @@ window.BrixWorld = (function () {
           dummy.rotation.set(0, r.rot, 0);
           dummy.scale.setScalar(r.scale * cactusK);
           dummy.updateMatrix();
+          r.m0 = dummy.matrix.clone();   /* ✅ v0.9.0: исходная матрица (LOD) */
           im.setMatrixAt(k, dummy.matrix);
         });
         im.instanceMatrix.needsUpdate = true;
@@ -1156,6 +1314,151 @@ window.BrixWorld = (function () {
     await yieldProgress(1);
     await nextFrame();
 
+    /* ---- 4b. ✅ v0.8.0 ПАПОРОТНИКИ (fern.glb, модель пользователя):
+       подлесок ЛЕСА — густая трава по колено в лесных зонах. Декорация
+       (без коллайдеров и без рубки), как трава. Тот же лес-шум, что у
+       деревьев (fbm …909), чуть мягче порог — папоротник гуще леса */
+    var fernModel = null;
+    try {
+      var fernGlb = await loadModel(FERN_MODEL_URL);
+      fernModel = extractParts(fernGlb);
+      var fernK = 0.95 / Math.max(fernModel.size.y, 0.01);   // высота ≈ 0.95 м
+      var fernList = [];
+      for (var fi = 0; fi < 30000 && fernList.length < 520; fi++) {
+        var fx = (rng() - 0.5) * T.WORLD_SIZE * 0.94;
+        var fz = (rng() - 0.5) * T.WORLD_SIZE * 0.94;
+        var fh = T.heightAt(fx, fz);
+        if (fh < 3.2 || fh > 34) continue;
+        if (N.fbm(fx * 0.008 + 50, fz * 0.008 + 80, 909, 3) < 0.46) continue;
+        if (slopeAt(fx, fz) > 0.42) continue;
+        if (T.climateAt && T.climateAt(fx, fz) === 'desert') continue;
+        if (window.BrixRoad && BrixRoad.near(fx, fz, 2.6)) continue;
+        if (window.BrixBarn && BrixBarn.blocks(fx, fz, 1)) continue;
+        if (window.BrixCity && BrixCity.blocks(fx, fz, 1)) continue;
+        fernList.push({
+          x: fx, y: (T.meshHeightAt ? T.meshHeightAt(fx, fz) : fh) - 0.05, z: fz,
+          s: 0.7 + rng() * 0.9, r: rng() * Math.PI * 2
+        });
+      }
+      var fernInsts = fernModel.parts.map(function (part) {
+        var im = new THREE.InstancedMesh(part.geo, part.mat, fernList.length);
+        fernList.forEach(function (r, kk) {
+          dummy.position.set(r.x, r.y, r.z);
+          dummy.rotation.set(0, r.r, 0);
+          dummy.scale.setScalar(r.s * fernK);
+          dummy.updateMatrix();
+          im.setMatrixAt(kk, dummy.matrix);
+        });
+        im.instanceMatrix.needsUpdate = true;
+        im.castShadow = false;
+        im.receiveShadow = true;
+        scene.add(im);
+        decorDisposables.push(im);
+        return im;
+      });
+      console.log('[BrixWorld] папоротники: ' + fernList.length + ' кустов расставлено');
+    } catch (eFern) {
+      console.warn('[BrixWorld] папоротники не построились (не критично):', eFern && eFern.message);
+    }
+
+    /* ---- 4c. ✅ v0.8.0 ГРИБЫ (модели пользователя): обычный гриб
+       (+15 ХП при поедании) и МУХОМОР (ЯДОВИТ, −15 ХП). Растут в лесу,
+       сбор по F (mushAim/mushPick — F-цепочка в gameworld.js). Сорванный
+       гриб вырастает обратно через 7–11 минут (mushTick). Как трава —
+       сервер не синхронизирует (флора) */
+    var mushModels = {};     // kind → { parts, size }
+    var mushInsts = {};      // kind → [InstancedMesh, …] (у мухомора 3 меша)
+    var mushRecords = [];    // { kind, gi, x, y, z, m0, taken, regrowT }
+    var mushTick = null;
+    try {
+      var MUSH_TARGET = 300;
+      var mushKinds = ['mushroom', 'flyAgaric'];
+      /* ✅ v0.9.0: грибы ЧУТЬ МЕНЬШЕ (просьба владельца): обычный 0.42 м
+         (было 0.6), мухомор-полянка 0.55 м (было 0.8) */
+      var mushCfg = { mushroom: { h: 0.42 }, flyAgaric: { h: 0.55 } };
+      var mGlbA = await loadModel(MUSHROOM_URLS.mushroom);
+      mushModels.mushroom = extractParts(mGlbA);
+      var mGlbB = await loadModel(MUSHROOM_URLS.flyAgaric);
+      mushModels.flyAgaric = extractParts(mGlbB);
+      /* 2) расстановка: лес (тот же шум, что у деревьев/папоротников),
+         мухомор — ~40% (он заметно ярче, пусть его чуть меньше) */
+      var placed = 0;
+      for (var mi = 0; mi < 26000 && placed < MUSH_TARGET; mi++) {
+        var mx = (rng() - 0.5) * T.WORLD_SIZE * 0.94;
+        var mz = (rng() - 0.5) * T.WORLD_SIZE * 0.94;
+        var mh = T.heightAt(mx, mz);
+        if (mh < 3.2 || mh > 30) continue;
+        if (N.fbm(mx * 0.008 + 50, mz * 0.008 + 80, 909, 3) < 0.5) continue;
+        if (slopeAt(mx, mz) > 0.4) continue;
+        if (T.climateAt && T.climateAt(mx, mz) === 'desert') continue;
+        if (window.BrixRoad && BrixRoad.near(mx, mz, 2.6)) continue;
+        if (window.BrixBarn && BrixBarn.blocks(mx, mz, 1)) continue;
+        if (window.BrixCity && BrixCity.blocks(mx, mz, 1)) continue;
+        var kind = rng() < 0.4 ? 'flyAgaric' : 'mushroom';
+        mushRecords.push({
+          kind: kind,
+          gi: 0,                       // заполнится ниже (индекс внутри вида)
+          x: mx,
+          y: (T.meshHeightAt ? T.meshHeightAt(mx, mz) : mh) - 0.02,
+          z: mz,
+          m0: null, taken: false, regrowT: 0
+        });
+        placed++;
+      }
+      /* 3) инстансы по видам — КАЖДАЯ часть модели (у мухомора их 3:
+         шляпки и ножки полянки) — своя InstancedMesh; матрицы (и rec.m0
+         для регенерации) — одинаковые во все части вида */
+      mushKinds.forEach(function (mk) {
+        var recs = mushRecords.filter(function (m) { return m.kind === mk; });
+        if (!recs.length) { mushInsts[mk] = []; return; }
+        var model = mushModels[mk];
+        var k = mushCfg[mk].h / Math.max(model.size.y, 0.01);
+        recs.forEach(function (m, kk) { m.gi = kk; });
+        mushInsts[mk] = model.parts.map(function (part) {
+          var im = new THREE.InstancedMesh(part.geo, part.mat, recs.length);
+          recs.forEach(function (m, kk) {
+            dummy.position.set(m.x, m.y, m.z);
+            dummy.rotation.set(0, (kk * 2.399) % (Math.PI * 2), 0);   // золотой угол — без слива
+            dummy.scale.setScalar(k * (0.85 + ((kk * 2654435761) % 100) / 100 * 0.4));
+            dummy.updateMatrix();
+            m.m0 = dummy.matrix.clone();
+            im.setMatrixAt(kk, dummy.matrix);
+          });
+          im.instanceMatrix.needsUpdate = true;
+          im.castShadow = false;
+          im.receiveShadow = true;
+          scene.add(im);
+          decorDisposables.push(im);
+          return im;
+        });
+      });
+      /* 4) тик регенерации + API для F-цепочки (gameworld.js) */
+      mushTick = function (delta) {
+        var need = false;
+        for (var ri = 0; ri < mushRecords.length; ri++) {
+          var m = mushRecords[ri];
+          if (!m.taken) continue;
+          m.regrowT -= delta;
+          if (m.regrowT <= 0) {
+            m.taken = false;
+            (mushInsts[m.kind] || []).forEach(function (im2) {
+              im2.setMatrixAt(m.gi, m.m0);
+              need = true;
+            });
+          }
+        }
+        if (need) mushKinds.forEach(function (mk) {
+          (mushInsts[mk] || []).forEach(function (im3) { im3.instanceMatrix.needsUpdate = true; });
+        });
+      };
+      console.log('[BrixWorld] грибы: ' + mushRecords.length + ' шт (обычных ' +
+        mushRecords.filter(function (m) { return m.kind === 'mushroom'; }).length +
+        ', мухоморов ' +
+        mushRecords.filter(function (m) { return m.kind === 'flyAgaric'; }).length + ')');
+    } catch (eMush) {
+      console.warn('[BrixWorld] грибы не построились (не критично):', eMush && eMush.message);
+    }
+
     /* ---- 5. ✅ v0.5.21 ТЫКВЕННЫЕ ЛОЗЫ: детерминированное размещение
        (формула 1:1 с сервером — см. js/game/vines.js), модели
        pumpkin_vine.glb + pumpkin.glb. Рост/сбор тикает СЕРВЕР
@@ -1165,6 +1468,123 @@ window.BrixWorld = (function () {
     } catch (eVin) {
       console.warn('[BrixWorld] лозы не построились (не критично):', eVin);
     }
+
+    /* ============================================================
+       ✅ v0.9.0 LOD / ДАЛЬНОСТЬ ПРОРИСОВКИ (слайдер в настройках)
+       Всё, что дальше viewDist метров от игрока, СКРЫВАЕТСЯ: матрица
+       инстанса схлопывается в точку (scale 0.0001) — GPU не растеризует
+       ни триугольников, ни тени; подошёл ближе (viewDist − гистерезис) —
+       объект возвращается. Обновление раз в 0.4 с или при сдвиге >6 м —
+       это ~10 тыс. проверок координат, для процессора незаметно.
+       Деревья/руды/кактусы/папоротники/грибы/трава — все инстансы мира.
+       Записи в особых состояниях (падает, срублено, сорвано) не трогаем:
+       их матрицами управляют свои механики.
+       ============================================================ */
+    var LOD_HYST = 24;          // гистерезис: прячем за viewDist+24, показываем за viewDist
+    var lodViewDist = (window.BrixState && BrixState.data.settings &&
+      BrixState.data.settings.viewDist) || 700;
+    var lodTimer = 1;           // первый проход — сразу после постройки мира
+    var lodPX = 1e9, lodPZ = 1e9;
+    var lodGroups = [];         // { insts: [InstancedMesh…], items: [{x, z, gi, m0, hm, hidden, skip}] }
+
+    function lodHideMat(x, y, z) {
+      return new THREE.Matrix4().makeTranslation(x, y, z)
+        .multiply(new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001));
+    }
+
+    /** добавить группу инстансов в LOD: insts — меши вида, recs — записи,
+        giOf(rec) — индекс инстанса внутри вида, m0Of(rec) — исходная матрица,
+        skipOf(rec) — «не трогать» (падает/срублено/сорвано) */
+    function lodAdd(insts, recs, giOf, m0Of, skipOf) {
+      if (!insts || !insts.length || !recs || !recs.length) return;
+      var items = [];
+      for (var i = 0; i < recs.length; i++) {
+        var rec = recs[i];
+        var m0 = m0Of(rec);
+        if (!m0) continue;
+        items.push({
+          x: rec.x, z: rec.z, gi: giOf(rec, i), m0: m0,
+          hm: lodHideMat(rec.x, rec.y !== undefined ? rec.y : 0, rec.z),
+          hidden: false, skip: skipOf || null, rec: rec
+        });
+      }
+      lodGroups.push({ insts: insts, items: items });
+    }
+
+    function lodUpdate(px, pz) {
+      var far2 = (lodViewDist + LOD_HYST) * (lodViewDist + LOD_HYST);
+      var near2 = lodViewDist * lodViewDist;
+      for (var g = 0; g < lodGroups.length; g++) {
+        var G = lodGroups[g], items = G.items;
+        var dirty = false;
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          if (it.skip && it.skip(it.rec)) continue;
+          var dx = it.x - px, dz = it.z - pz, dd = dx * dx + dz * dz;
+          if (!it.hidden && dd > far2) {
+            it.hidden = true;
+            for (var m = 0; m < G.insts.length; m++) G.insts[m].setMatrixAt(it.gi, it.hm);
+            dirty = true;
+          } else if (it.hidden && dd < near2) {
+            it.hidden = false;
+            for (var m2 = 0; m2 < G.insts.length; m2++) G.insts[m2].setMatrixAt(it.gi, it.m0);
+            dirty = true;
+          }
+        }
+        if (dirty) {
+          for (var d = 0; d < G.insts.length; d++) G.insts[d].instanceMatrix.needsUpdate = true;
+        }
+      }
+    }
+
+    /* ---- регистрируем все группы флоры/руд в LOD ---- */
+    TREE_KINDS.forEach(function (kind) {
+      lodAdd(treeInstByKind[kind], treeRecsByKind[kind],
+        function (rec) { return rec.gi; },
+        function (rec) { return rec.m0; },
+        function (rec) { return rec.state !== 'alive' && rec.state !== 'shake'; });
+    });
+    oreTypes.forEach(function (type) {
+      lodAdd(oreNodes[type].meshes, oreNodes[type],
+        function (rec) { return rec.i; },
+        function (rec) { return rec.m0; },
+        function (rec) { return rec.state !== 'alive'; });
+    });
+    if (typeof cactiRecords !== 'undefined' && cactiRecords.length) {
+      lodAdd(cactiRecords[0].meshes, cactiRecords,
+        function (rec) { return rec.i; },
+        function (rec) { return rec.m0; }, null);
+    }
+    if (fernModel && typeof fernInsts !== 'undefined' &&
+        typeof fernList !== 'undefined' && fernList.length) {
+      lodAdd(fernInsts, fernList,
+        function (rec, idx) { return idx; },
+        function (rec) { return rec.m0; }, null);
+    }
+    if (typeof mushKinds !== 'undefined' && mushKinds &&
+        typeof mushRecords !== 'undefined' && mushRecords.length) {
+      mushKinds.forEach(function (mk) {
+        lodAdd(mushInsts[mk], mushRecords.filter(function (m) { return m.kind === mk; }),
+          function (rec) { return rec.gi; },
+          function (rec) { return rec.m0; },
+          function (rec) { return rec.taken; });
+      });
+    }
+    if (grassMesh && typeof grassList !== 'undefined' && grassList.length) {
+      /* трава: исходная матрица восстанавливается из параметров кустика */
+      var _gDummy = new THREE.Object3D();
+      lodAdd([grassMesh], grassList,
+        function (rec, idx) { return idx; },
+        function (rec) {
+          _gDummy.position.set(rec.x, rec.y, rec.z);
+          _gDummy.rotation.set(0, rec.r, 0);
+          _gDummy.scale.set(rec.s, rec.s * (0.85 + (rec.v - 0.86) * 0.6), rec.s);
+          _gDummy.updateMatrix();
+          return _gDummy.matrix.clone();
+        }, null);
+    }
+    console.log('[BrixWorld] LOD: групп ' + lodGroups.length +
+      ', дальность ' + lodViewDist + ' м');
 
     /* анимация: тряска/падение деревьев + тряска/исчезновение руды */
     var decorRef = {
@@ -1178,9 +1598,56 @@ window.BrixWorld = (function () {
       ores: oreNodes,
       colliders: colliders,                    // ✅ v0.2.9: для физики игрока
       lighthouseBoxes: decorBoxes,             // ✅ v0.4.24: AABB маяка (стены/ступени/выступы)
-      tick: function (delta) {
+      /* ✅ v0.8.0 ГРИБЫ: ближайший несорванный гриб в радиусе maxDist
+         (плановая дистанция по XZ) — индекс или −1 */
+      mushAim: function (pos, maxDist) {
+        var best = -1, bd = maxDist * maxDist;
+        for (var ai = 0; ai < mushRecords.length; ai++) {
+          var am = mushRecords[ai];
+          if (am.taken) continue;
+          var adx = am.x - pos.x, adz = am.z - pos.z;
+          var add = adx * adx + adz * adz;
+          if (add < bd) { bd = add; best = ai; }
+        }
+        return best;
+      },
+      /* ✅ v0.8.0 ГРИБЫ: сорвать гриб по индексу (mushAim) → { item, amt }
+         или null. Гриб прячется (scale ≈ 0) и вырастает через 7–11 мин */
+      mushPick: function (idx) {
+        var mp = mushRecords[idx];
+        if (!mp || mp.taken) return null;
+        mp.taken = true;
+        mp.regrowT = 420 + Math.floor(Math.random() * 240);
+        (mushInsts[mp.kind] || []).forEach(function (im) {
+          var hide = new THREE.Matrix4().makeTranslation(mp.x, mp.y, mp.z);
+          hide.multiply(new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001));
+          im.setMatrixAt(mp.gi, hide);
+          im.instanceMatrix.needsUpdate = true;
+        });
+        return { item: mp.kind, amt: 1 };
+      },
+      mushrooms: mushRecords,                  // отладочный доступ (автотесты)
+      /* ✅ v0.9.0: дальность прорисовки из настроек (слайдер, meters) */
+      setViewDist: function (d) {
+        var v = Math.max(200, Math.min(2000, d | 0));
+        if (v === lodViewDist) return;
+        lodViewDist = v;
+        lodTimer = 1;   // применить немедленно на следующем тике
+      },
+      tick: function (delta, playerPos) {
         // ветер в траве (uTime в шейдере)
         grassTime.value += delta;
+        /* ✅ v0.9.0 LOD: скрываем/возвращаем инстансы по дистанции —
+           раз в 0.4 с либо при сдвиге игрока больше 6 м */
+        if (playerPos && lodGroups.length) {
+          lodTimer -= delta;
+          var ldx = playerPos.x - lodPX, ldz = playerPos.z - lodPZ;
+          if (lodTimer <= 0 || (ldx * ldx + ldz * ldz) > 36) {
+            lodTimer = 0.4;
+            lodPX = playerPos.x; lodPZ = playerPos.z;
+            lodUpdate(playerPos.x, playerPos.z);
+          }
+        }
         var dirty = false;
         for (var k = 0; k < treeRecords.length; k++) {
           var rec = treeRecords[k];
@@ -1188,7 +1655,7 @@ window.BrixWorld = (function () {
             rec.shakeT -= delta;
             var a = Math.sin(rec.shakeT * 50) * 0.03 * Math.max(0, rec.shakeT);
             var m = baseMatrix(rec, rec.m0, a, 'x');
-            setTreeMatrix(rec.i, m);
+            setTreeMatrix(rec, m);
             dirty = true;
             if (rec.shakeT <= 0) rec.state = 'alive';
           } else if (rec.state === 'falling') {
@@ -1197,19 +1664,23 @@ window.BrixWorld = (function () {
             rec.fallT += delta;
             var t = Math.min(rec.fallT / 1.8, 1);
             var az = t * t * (Math.PI / 2) * 0.94 * rec.fallDir;
-            setTreeMatrix(rec.i, baseMatrix(rec, rec.m0, az, 'z'));
+            setTreeMatrix(rec, baseMatrix(rec, rec.m0, az, 'z'));
             dirty = true;
             if (t >= 1) rec.state = 'fallen';
           } else if (rec.state === 'fallen') {
             rec.hideT += delta;
             if (rec.hideT > 2.5) {
-              setTreeMatrix(rec.i, baseMatrix(rec, rec.m0, Math.PI / 2 * 0.94 * rec.fallDir, 'z', true));
+              setTreeMatrix(rec, baseMatrix(rec, rec.m0, Math.PI / 2 * 0.94 * rec.fallDir, 'z', true));
               dirty = true;
               rec.state = 'gone';
             }
           }
         }
         if (dirty) treeInst.forEach(function (im) { im.instanceMatrix.needsUpdate = true; });
+
+        /* ✅ v0.8.0 ГРИБЫ: регенерация — сорванный гриб вырастает обратно
+           через 7–11 минут (декорация, как трава — сервер не синхронизирует) */
+        if (mushTick) mushTick(delta);
 
         // руда: тряска после удара (меши жилы — oreNodes[type].meshes)
         var oreDirty = false;
@@ -1260,12 +1731,21 @@ window.BrixWorld = (function () {
         oreTypes.forEach(function (type) {
           oreModel[type].parts.forEach(function (p) { p.geo.dispose(); });
         });
+        /* ✅ v0.8.0: геометрии новых видов деревьев + папоротники/грибы */
+        tree2Model.parts.forEach(function (p) { p.geo.dispose(); });
+        palmModel.parts.forEach(function (p) { p.geo.dispose(); });
+        fernModel && fernModel.parts.forEach(function (p) { p.geo.dispose(); });
+        Object.keys(mushModels).forEach(function (mk2) {
+          mushModels[mk2].parts.forEach(function (p) { p.geo.dispose(); });
+        });
       }
     };
 
-    /** поставить матрицу дерева сразу во все меши модели */
-    function setTreeMatrix(idx, m) {
-      treeInst.forEach(function (im) { im.setMatrixAt(idx, m); });
+    /** ✅ v0.8.0: поставить матрицу дерева в меши ЕГО ВИДА (rec.kind),
+        индекс внутри вида — rec.gi */
+    function setTreeMatrix(rec, m) {
+      var insts = treeInstByKind[rec.kind] || [];
+      insts.forEach(function (im) { im.setMatrixAt(rec.gi, m); });
     }
 
     decorDisposables.push(decorRef);

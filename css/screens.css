@@ -392,6 +392,16 @@
 }
 .slider-wrap.disabled { opacity: .4; pointer-events: none; }
 
+/* ✅ v0.9.0 дальность прорисовки: слайдер + значение «700 м» */
+.slider-wrap.vd-wrap { gap: 10px; min-width: 190px; }
+.slider-wrap.vd-wrap .vd-val {
+  font: 12px/1 Consolas, monospace;
+  color: #d8cfc0;
+  min-width: 52px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* ник в настройках */
 .nick-ctl { display: flex; align-items: center; gap: 8px; }
 .nick-ctl .cur {

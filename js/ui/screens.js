@@ -1358,6 +1358,8 @@ window.BrixScreens = (function () {
               '<div class="rows">' +
                 '<div class="opt-row"><span>' + BrixState.t('opt.quality') + '</span>' +
                   '<div class="ctl" data-select="quality"></div></div>' +
+                '<div class="opt-row"><span>' + BrixState.t('opt.viewDist') + '</span>' +
+                  '<div class="ctl" data-slider="viewDist"></div></div>' +
                 '<div class="opt-row"><span>' + BrixState.t('opt.particles') + '</span>' +
                   '<div class="ctl" data-switch="particles"></div></div>' +
                 '<div class="opt-row"><span>' + BrixState.t('opt.parallax') + '</span>' +
@@ -1496,6 +1498,32 @@ window.BrixScreens = (function () {
     makeSlider(layer.querySelector('[data-slider="sfxVol"]'),
       function () { return st().settings.sfxVol; },
       function (v) { BrixState.updateSettings({ sfxVol: v }); });
+
+    /* ✅ v0.9.0 ДАЛЬНОСТЬ ПРОРИСОВКИ МИРА (200–2000 м): слайдер в
+       разделе «ГРАФИКА». Применяется сразу — мир подхватит значение
+       в ближайшем кадре (gameworld опрашивает settings.viewDist) */
+    (function () {
+      var mount = layer.querySelector('[data-slider="viewDist"]');
+      if (!mount) return;
+      var curVD = Math.max(200, Math.min(2000,
+        parseInt(st().settings.viewDist, 10) || 700));
+      mount.innerHTML = '<div class="slider-wrap vd-wrap">' +
+        '<input type="range" min="200" max="2000" step="50" value="' + curVD + '">' +
+        '<span class="vd-val">' + curVD + ' м</span></div>';
+      var input = mount.querySelector('input');
+      var val = mount.querySelector('.vd-val');
+      function paint() {
+        input.style.setProperty('--fill',
+          ((input.value - 200) / 1800 * 100).toFixed(1) + '%');
+        val.textContent = input.value + ' м';
+      }
+      input.addEventListener('input', function () {
+        menuAudio.hover();
+        BrixState.updateSettings({ viewDist: parseInt(input.value, 10) });
+        paint();
+      });
+      paint();
+    })();
 
     // --- ник ---
     layer.querySelector('[data-nick-open]').onmouseenter = function () { menuAudio.hover(); };
