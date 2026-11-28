@@ -55,7 +55,9 @@ window.BrixSfx = (function () {
   /**
    * Проиграть сэмпл.
    * @param {string} name
-   * @param {{volume?:number, rate?:number, jitter?:number}} opts
+   * @param {{volume?:number, rate?:number, jitter?:number, loop?:boolean}} opts
+   *   ✅ v0.9.2: loop=true — зациклить (источник вернуть, stop() на вызывающем;
+   *   громкость НЕ затухает — затухание делает вызывающий через context())
    */
   function play(name, opts) {
     opts = opts || {};
@@ -69,15 +71,34 @@ window.BrixSfx = (function () {
     var g = ctx.createGain();
     var vol = opts.volume !== undefined ? opts.volume : 0.8;
     g.gain.setValueAtTime(vol, t0);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.001, vol * 0.25), t0 + src.buffer.duration);
+    if (opts.loop) {
+      src.loop = true;
+      /* луп громкость держит ровно — дистанцию/стоп ведёт вызывающий */
+    } else {
+      g.gain.exponentialRampToValueAtTime(Math.max(0.001, vol * 0.25), t0 + src.buffer.duration);
+    }
     src.connect(g); g.connect(master);
     src.start(t0);
     return src;
+  }
+
+  /* ✅ v0.9.2: доступ к контексту — для ЛУПОВ с плавной громкостью
+     (гул переработчика: свой GainNode, дистанционное затухание по кадру,
+     клик-free старт/стоп через linearRamp — как у дождя precipitation.js) */
+  function context() {
+    return (ctx && master) ? { ctx: ctx, master: master } : null;
+  }
+
+  /* ✅ v0.9.2: декодированный буфер сэмпла — чтобы собрать ЛУП со своим
+     GainNode (BrixSfx.play возвращает источник без доступа к громкости) */
+  function buffer(name) {
+    return ctx ? (buffers[name] || null) : null;
   }
 
   function setEnabled(v) {
     if (master) master.gain.value = v ? 1 : 0;
   }
 
-  return { init: init, load: load, play: play, setEnabled: setEnabled };
+  return { init: init, load: load, play: play, context: context,
+    buffer: buffer, setEnabled: setEnabled };
 })();

@@ -2584,7 +2584,12 @@ window.BrixBuilding = (function () {
     if (en.leafPivot) {
       en.anim = { from: en.leafPivot.rotation.y, to: rec.open ? DOOR_OPEN_ANGLE : 0, t: 0 };
     }
-    if (!silent && window.BrixSfx) BrixSfx.play('doorMove', { volume: 0.42, jitter: 0.05 });
+    if (!silent && window.BrixSfx) {
+      /* ✅ v0.9.2: свой звук на открытие и на закрытие (файлы владельца);
+         раньше был один doorMove (стук топором) на оба направления */
+      BrixSfx.play(rec.open ? 'doorOpen' : 'doorClose',
+        { volume: 0.5, jitter: 0.03 });
+    }
     rebuildAux();   // бокс полотна active = !open
   }
 
@@ -3462,6 +3467,12 @@ window.BrixBuilding = (function () {
       BrixSfx.load('build2', sfxUrl('assets/sfx/build/Construction_Wooden_Build_04.wav'));
       BrixSfx.load('build3', sfxUrl('assets/sfx/build/Construction_Wooden_PickUp_04.wav'));
       BrixSfx.load('doorMove', sfxUrl('assets/sfx/wood/chop_2.wav'));   // ✅ v0.4.10
+      /* ✅ v0.9.2 ДВЕРИ: настоящие звуки от владельца (door_open_0 /
+         door_close_2) — играются в setDoorLocal, куда приходит и ЧУЖАЯ
+         дверь через 'bdoor', так что все рядом слышат. На крышке сундука
+         остался старый doorMove */
+      BrixSfx.load('doorOpen', sfxUrl('assets/sfx/door/door_open_0.ogg'));
+      BrixSfx.load('doorClose', sfxUrl('assets/sfx/door/door_close_2.ogg'));
     }
 
     // сеть: постройки авторитетны у сервера; вкладки — через BroadcastChannel

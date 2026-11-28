@@ -633,6 +633,9 @@ window.BrixGameWorld = (function () {
        «шприц воткнулся в руку» — играется в момент входа иглы
        (SYR_NEEDLE_T ≈ 2.5 с клипа, см. useSyringe) */
     BrixSfx.load('syrSquirt', sfxUrl('assets/sfx/syringe/inject.mp3'));
+    /* ✅ v0.9.2 ЗВУК ИНТЕРФЕЙСА (файл владельца ui_click_0.ogg): закрытие
+       окон по крестику/ESC — печка, лут, магазин, инвентарь, переработчик */
+    BrixSfx.load('uiClick', sfxUrl('assets/sfx/ui/ui_click_0.ogg'));
 
     // стартовое состояние: слот 0 — каменный топор
     // ✅ v0.4.53: слот 0 — ФАКЕЛ (клавиша 1, держится как топор), топор и
@@ -1157,6 +1160,14 @@ window.BrixGameWorld = (function () {
       }
     }
 
+    /* ✅ v0.9.1: направление ВЗГЛЯДА для взаимодействия «по прицелу»
+       (грибы/автоматы реагируют только в конусе ~10°, как ящики) */
+    function aimFwdH() {
+      var v = new THREE.Vector3();
+      camera.getWorldDirection(v);
+      return v;
+    }
+
     document.addEventListener('keydown', function (e) {
       // ✅ v0.4.3: мини-меню/карта открыты — F не подбирает лут
       if (isMiniOpen()) return;
@@ -1197,23 +1208,41 @@ window.BrixGameWorld = (function () {
                сервер — авторитет: 'vineTake' → 'vineUpd', отказ — 'vineDeny') */
             e.preventDefault();
             BrixVines.take(BrixVines.nearest(camera.position, 4.2));
-          } else if (decor && decor.mushAim && decor.mushAim(camera.position, 3.4) >= 0) {
+          } else if (decor && decor.mushAim &&
+                     decor.mushAim(camera.position, 3.4, aimFwdH()) >= 0) {
             /* ✅ v0.8.0: F у ГРИБА — сорвать (обычный «+15 ХП при поедании»
-               / мухомор ЯДОВИТЫЙ «−15 ХП»). Гриб в инвентарь; флора —
-               сервер не синхронизирует (как трава). Вырастает сам */
+               / мухомор ЯДОВИТЫЙ «−15 ХП»). Гриб в инвентарь.
+               ✅ v0.9.1: ТОЛЬКО ПО ПРИЦЕЛУ (конус ~10°, как у ящиков) и
+               С СИНХРОНИЗАЦИЕЙ: сервер — авторитет ('mushTake' → 'mushUpd'
+               ВСЕМ; регенерация 5 минут тикает на сервере и переживает
+               рестарт). В соло — локальный таймер 5 мин */
             e.preventDefault();
-            var mushIdx = decor.mushAim(camera.position, 3.4);
+            var mushIdx = decor.mushAim(camera.position, 3.4, aimFwdH());
             var mushGot = decor.mushPick(mushIdx);
             if (mushGot) {
               inventory.addItem(mushGot.item, 1);
               inventory.showPickup(mushGot.item, 1);
               BrixSfx.play('chop1', { volume: 0.3, rate: 1.55 });   // хруст
+              if (BrixNet && (BrixNet.mode === 'server' || BrixNet.mode === 'tabs')) {
+                BrixNet.send({ t: 'mushTake', i: mushIdx });
+              }
             }
-          } else if (window.BrixCity && BrixCity.isReady() && BrixCity.vendNear(controls.position, 3.0)) {
-            /* ✅ v0.7.0 ГОРОД: F у АВТОМАТА — окно магазина
-               (оружие / тыквы-шприцы-патроны, оплата ломом) */
+          } else if (window.BrixCity && BrixCity.isReady() && window.BrixRecycler &&
+                     !BrixRecycler.isOpen() &&
+                     BrixCity.recyclerNear(controls.position, 3.5, aimFwdH())) {
+            /* ✅ v0.9.2 ГОРОД: F у ПЕРЕРАБОТЧИКА — меню переработки
+               (только по прицелу, конус ~10°). Окно компактное как у печки,
+               БЕЗ фона-вуали. Состояние на сервере ('recst' — все видят) */
             e.preventDefault();
-            BrixCity.openShop(BrixCity.vendNear(controls.position, 3.0));
+            BrixRecycler.open();
+          } else if (window.BrixCity && BrixCity.isReady() &&
+                     BrixCity.vendNear(controls.position, 3.0, aimFwdH())) {
+            /* ✅ v0.7.0 ГОРОД: F у АВТОМАТА — окно магазина
+               (оружие / тыквы-шприцы-патроны, оплата ломом).
+               ✅ v0.9.1: ТОЛЬКО ПО ПРИЦЕЛУ (конус ~10°) — просто
+               стоять рядом больше недостаточно */
+            e.preventDefault();
+            BrixCity.openShop(BrixCity.vendNear(controls.position, 3.0, aimFwdH()));
           } else if (window.BrixCorpses && window.BrixCorpses.aimed) {
             var aimDir = new THREE.Vector3();
             camera.getWorldDirection(aimDir);
@@ -1517,6 +1546,45 @@ window.BrixGameWorld = (function () {
         BrixNet.on(ev, function (m) {
           if (window.BrixVines) BrixVines.onNet(m);
         });
+      });
+      /* ✅ v0.9.1 ГРИБЫ: 'mushUpd' — сервер применил сбор/регенерацию
+         (у всех: сорван → спрятать + таймер 5 мин, вырос → вернуть);
+         'mushDeny' — отказ (гриб уже успел сорвать другой — откат
+         выдачи); 'mushTake' — relay режима вкладок (сорвал другой) */
+      ['mushUpd', 'mushDeny', 'mushTake'].forEach(function (ev) {
+        BrixNet.on(ev, function (m) {
+          if (!decor || !decor.mushNet) return;
+          if (!m) return;
+          if (ev === 'mushUpd') {
+            var ups = (m.u && m.u.length) ? m.u : [];
+            for (var k = 0; k < ups.length; k++) {
+              var u = ups[k];
+              decor.mushNet(u.i | 0, u.on ? 1 : 0, u.on ? 0 : u.t);
+            }
+          } else if (ev === 'mushDeny') {
+            /* откат оптимистичной выдачи: гриб на сервере уже сорван
+               (rt — авторитетное время регенерации с сервера) */
+            var dk = decor.mushNet(m.i | 0, 0, m.rt || (Date.now() + 300000));
+            if (dk && inventory && inventory.removeCountByItem) {
+              inventory.removeCountByItem(dk, 1);
+              if (window.BrixHud) BrixHud.toast('Этот гриб уже сорвали', 3);
+            }
+          } else {
+            /* вкладки: сорвал ДРУГОЙ — гриб прячется (без выдачи предмета).
+               ВАЖНО: m.t — это ТИП сообщения ('mushTake'), не время!
+               Таймер свой локальный: 5 мин, как у сорвавшего */
+            decor.mushNet(m.i | 0, 0, Date.now() + 300000);
+          }
+        });
+      });
+      /* ✅ v0.9.2 ПЕРЕРАБОТЧИК: 'recst' — авторитетное состояние машины
+         (on/ввод/вывод/прогресс; переход on 0↔1 = звук start/stop + гул
+         с затуханием по дистанции), 'recdeny' — отказ выдачи (откат) */
+      BrixNet.on('recst', function (m) {
+        if (window.BrixRecycler) BrixRecycler.onRecst(m);
+      });
+      BrixNet.on('recdeny', function (m) {
+        if (window.BrixRecycler) BrixRecycler.deny(m);
       });
       /* ============================================================
          ✅ v0.4.43 С4 ПОД ПОЛНЫМ КОНТРОЛЕМ СЕРВЕРА. Сервер рассылает
@@ -4511,6 +4579,16 @@ window.BrixGameWorld = (function () {
         /** применить авторитетный снимок мира (welcome сервера) */
         function applyWorldState(worldMsg) {
           if (!decor || !worldMsg || !worldMsg.trees) return;
+          /* ✅ v0.9.1 СИНХРОНИЗАЦИЯ ГРИБОВ: сорванные из welcome — те же
+             индексы, что и локальные (расстановка детерминированная).
+             mu = [индекс, когда вырастет (epoch мс)] — гриб прячется до
+             регенерации, таймер считает СЕРВЕР (5 мин) */
+          if (worldMsg.mush && worldMsg.mush.length && decor.mushNet) {
+            for (var miW = 0; miW < worldMsg.mush.length; miW++) {
+              var muW = worldMsg.mush[miW];
+              decor.mushNet(muW[0] | 0, 0, muW[1] || (Date.now() + 300000));
+            }
+          }
           decor.trees.forEach(function (rec, idx) {
             var s = worldMsg.trees[idx];
             if (!s) return;
@@ -4745,6 +4823,11 @@ window.BrixGameWorld = (function () {
             // после перезахода верный код заново не спрашивается)
             if (msg.objs && msg.objs.dunl && window.BrixBuilding) {
               BrixBuilding.applyUnl(msg.objs.dunl);
+            }
+            /* ✅ v0.9.2 ПЕРЕРАБОТЧИК: состояние из welcome — зашёл позже и
+               сразу видит содержимое и СЛЫШИТ гул работающей машины */
+            if (msg.recycler && window.BrixRecycler) {
+              BrixRecycler.applySnapshot(msg.recycler);
             }
           }
         });
@@ -5032,11 +5115,23 @@ window.BrixGameWorld = (function () {
             hintEl.style.display = 'block';
             hintEl.textContent = '[F] — ' + BrixState.t('hint.openChest');
           } else if (window.BrixCity && BrixCity.isReady() && !BrixCity.isShopOpen() &&
-                     BrixCity.vendNear(controls.position, 3.0)) {
-            /* ✅ v0.7.0 ГОРОД: подсказка у автомата */
-            var vn = BrixCity.vendNear(controls.position, 3.0);
+                     BrixCity.vendNear(controls.position, 3.0, fwdH)) {
+            /* ✅ v0.7.0 ГОРОД: подсказка у автомата
+               (✅ v0.9.1: только по прицелу — как и само открытие) */
+            var vn = BrixCity.vendNear(controls.position, 3.0, fwdH);
             hintEl.style.display = 'block';
             hintEl.textContent = '[F] — АВТОМАТ «' + (vn.title || vn.name) + '»';
+          } else if (decor && decor.mushAim &&
+                     decor.mushAim(camera.position, 3.4, fwdH) >= 0) {
+            /* ✅ v0.9.1: подсказка у гриба — тоже только по прицелу */
+            hintEl.style.display = 'block';
+            hintEl.textContent = '[F] — ' + BrixState.t('hint.mushroom');
+          } else if (window.BrixCity && BrixCity.isReady() && window.BrixRecycler &&
+                     !BrixRecycler.isOpen() &&
+                     BrixCity.recyclerNear(controls.position, 3.5, fwdH)) {
+            /* ✅ v0.9.2: подсказка у переработчика — тоже по прицелу */
+            hintEl.style.display = 'block';
+            hintEl.textContent = '[F] — ' + BrixState.t('hint.recycler');
           } else {
             /* ✅ v0.4.43: подсказка у трупа — приоритет над ящиками */
             var corpNear = (window.BrixCorpses)
@@ -5464,6 +5559,14 @@ window.BrixGameWorld = (function () {
 
           lights.tick(controls.position);
           tickTorchLight(dt);   // ✅ v0.4.53 факел: ровный свет ночью (без мерцания)
+          /* ✅ v0.9.1 ГОРОД: фонари сами включаются в 21:00 и гаснут в 07:00
+             (по игровым часам сервера); попутно дальний culling источников
+             города (фонари + павильон) — оптимизация света */
+          if (window.BrixCity && BrixCity.tickLamps) {
+            BrixCity.tickLamps(dt, controls.position);
+          }
+          /* ✅ v0.9.2: гул переработчика — громкость по дистанции каждый кадр */
+          if (window.BrixRecycler) BrixRecycler.tickAudio(dt, controls.position);
           sky.tick(camera);
           water.tick(tt);
           /* ✅ v0.4.51: сутки/погода каждый кадр; зимность места

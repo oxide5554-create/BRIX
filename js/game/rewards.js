@@ -302,7 +302,12 @@ window.BrixRewards = (function () {
 
   function setOpen(v) {
     if (!built) build();
+    var was = open;
     open = !!v;
+    /* ✅ v0.9.2: закрытие полки наград (крестик/клик мимо) — звук интерфейса */
+    if (was && !open && window.BrixSfx) {
+      BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
+    }
     document.getElementById('bxrWrap').classList.toggle('bxr-on', open);
     panel.classList.toggle('bxr-on', open);
     if (open) { menuMode = true; paint(); }

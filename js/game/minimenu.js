@@ -241,12 +241,15 @@ window.BrixMiniMenu = (function () {
   }
 
   function closeAll() {
+    var wasOpen = menuOpen || mapOpen;
     menuOpen = false;
     mapOpen = false;
     if (root) root.classList.add('hidden');
     if (mapRoot) mapRoot.classList.add('hidden');
     closeList();
     stopListTimer();
+    /* ✅ v0.9.2: выход из меню (ПРОДОЛЖИТЬ/Esc) — звук интерфейса */
+    if (wasOpen && window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
   }
 
   /** ПРОДОЛЖИТЬ / M / ESC — закрыть всё и вернуть мышь в игру */

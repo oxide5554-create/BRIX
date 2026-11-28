@@ -329,28 +329,8 @@ window.BrixCity = (function () {
       for (var i = 0; i < 20; i++) ctx.fillRect(R() * w, h - rr(4, 30), rr(6, 26), rr(4, 30));
     });
   }
-  function restrictedSignCanvas() {
-    return cv(512, 256, function (ctx, w, h) {
-      ctx.fillStyle = '#ddd6c6'; ctx.fillRect(0, 0, w, h);
-      var stripe = function (y) {
-        ctx.save(); ctx.beginPath(); ctx.rect(0, y, w, 26); ctx.clip();
-        for (var x = -30; x < w + 30; x += 34) {
-          ctx.fillStyle = (x / 34) % 2 ? '#b8352a' : '#ddd6c6';
-          ctx.save(); ctx.translate(x, y); ctx.transform(1, 0, -.6, 1, 0, 0);
-          ctx.fillRect(0, 0, 17, 26); ctx.restore();
-        }
-        ctx.restore();
-      };
-      stripe(0); stripe(h - 26);
-      ctx.fillStyle = '#17130f'; ctx.textAlign = 'center';
-      ctx.font = '700 74px Impact,"Arial Black",sans-serif';
-      ctx.fillText('RESTRICTED', w / 2, h * .48); ctx.fillText('AREA', w / 2, h * .78);
-      ctx.font = '20px Consolas,monospace'; ctx.fillStyle = '#8a2c22';
-      ctx.fillText('· ЗОНА ЗАКРЫТА · СЕКТОР C-4 ·', w / 2, h * .92);
-      grime(ctx, w, h, 70, .3); streaks(ctx, w, h, 24, 'rgba(120,60,25,.4)');
-      ctx.strokeStyle = '#4a4238'; ctx.lineWidth = 8; ctx.strokeRect(4, 4, w - 8, h - 8);
-    });
-  }
+  /* ✅ v0.9.1: canvas таблички «RESTRICTED AREA» удалён вместе с самой
+     табличкой у входа (просьба владельца) */
   function graffitiCanvas(text, col) {
     return cv(512, 220, function (ctx, w, h) {
       ctx.clearRect(0, 0, w, h);
@@ -594,6 +574,11 @@ window.BrixCity = (function () {
     var rn = function (a, b) { return a + rng() * (b - a); };
     var b = new Builder();
     var machines = [];   // {x, z, ry, name, kind, dead}
+    /* ✅ v0.9.1 ФОНАРИ: материал колб (создаётся один раз, светится ночью);
+       сбрасывается в null при dispose/rebuild — см. dispose ниже */
+    if (!lampBulbMat) lampBulbMat = new THREE.MeshStandardMaterial({
+      color: 0x2c2b26, emissive: 0xffd9a0, emissiveIntensity: 0, roughness: .55
+    });
 
     var T = {
       concrete: mkTex(concreteCanvas(512, 512)),
@@ -616,7 +601,7 @@ window.BrixCity = (function () {
       dirtPath: mkTex(dirtCanvas(256, 256), 1, 8),
       dirtPath2: mkTex(dirtCanvas(256, 256), 1, 3),
       plazaFloor: mkTex(concreteCanvas(256, 256, '#8f8a7c'), 3, 2),
-      restricted: mkTex(restrictedSignCanvas()),
+      /* ✅ v0.9.1: текстура restricted удалена вместе с табличкой у входа */
       prodSign: mkTex(productsSignCanvas()),
       vendSign: mkTex(vendingSignCanvas()),
       depotSign: mkTex(depotSignCanvas()),
@@ -741,8 +726,11 @@ window.BrixCity = (function () {
     /* ✅ v0.9.0 ВОРОТА ОТКРЫТЫ (просьба владельца): створки и поперечные
        рейки УБРАНЫ, глухой коллайдер в проёме удалён — в город можно
        ВОЙТИ. Створки «отъехали» в стороны вдоль стены (визуально
-       понятно, что ворота открыты). Рама, верхняя балка и таблички
-       RESTRICTED AREA остаются как в оригинале */
+       понятно, что ворота открыты).
+       ✅ v0.9.1: БОЛЬШАЯ ТАБЛИЧКА «RESTRICTED AREA» У ВХОДА УДАЛЕНА
+       (просьба владельца «убери табличку у входа большую») — обе
+       плоскости 5.6×2.8 м и текстура restricted больше не создаются.
+       Рама, верхняя балка и створки остаются */
     b.box(M.rust, .5, 7, .9, 10, 3.5, WALL.z1);
     b.box(M.rust, .5, 7, .9, 22, 3.5, WALL.z1);
     b.box(M.rust, 12.5, .6, .9, 16, 6.8, WALL.z1);
@@ -750,9 +738,7 @@ window.BrixCity = (function () {
     b.box(M.rustGate, 1.85, 5.6, .18, 8.95, 2.9, WALL.z1);
     b.box(M.rustGate, 1.85, 5.6, .18, 23.05, 2.9, WALL.z1);
     /* проход СВОБОДЕН: solidR на ворота больше не ставим */
-    var signMat = new THREE.MeshStandardMaterial({ map: T.restricted, roughness: .8 });
-    b.push(makePlane(signMat, 5.6, 2.8, 16, 3.6, WALL.z1 - .55, Math.PI), signMat);
-    b.push(makePlane(signMat, 5.6, 2.8, 16, 3.6, WALL.z1 + .55, 0), signMat);
+    /* ✅ v0.9.1: табличка «RESTRICTED AREA» УДАЛЕНА (просьба владельца) */
     /* граффити на стенах */
     b.push(makePlane(new THREE.MeshBasicMaterial({ map: T.grafRebels, transparent: true, depthWrite: false }),
       5, 2.2, 2, 2.3, WALL.z1 - .42, Math.PI),
@@ -810,21 +796,10 @@ window.BrixCity = (function () {
         _p.set(dx, dy, dz); _s1.set(1, 1, 1); _m.compose(_p, _q, _s1);
         geo.applyMatrix4(_m); details.push(geo);
       }
-      if (ruinTop) {
-        var n = Math.floor(w / 1.4);
-        for (var ii = 0; ii < n; ii++) {
-          if (rng() < .4) continue;
-          var bw = rr(.8, 1.6), bh = rr(.3, 1.6);
-          det(new THREE.BoxGeometry(bw, bh, .4), -w / 2 + ii * (w / n) + bw / 2, h + bh / 2, -d / 2 + .2);
-          if (rng() < .6) det(new THREE.BoxGeometry(bw, rr(.3, 1.2), .4), -w / 2 + ii * (w / n) + bw / 2, h + rr(.2, .8), d / 2 - .2);
-        }
-        for (var i8 = 0; i8 < Math.floor(d / 1.6); i8++) {
-          if (rng() < .5) continue;
-          det(new THREE.BoxGeometry(.4, rr(.3, 1.3), rr(.8, 1.5)), -w / 2 + .2, h + rr(.2, .7), -d / 2 + i8 * 1.6);
-        }
-        for (var i9 = 0; i9 < 5; i9++)
-          det(new THREE.BoxGeometry(.16, .16, rr(2, 4)), rr(-w / 2 + 1, w / 2 - 1), h + rr(.1, .5), rr(-d / 2, d / 2), rr(-.3, .3), rr(0, 3), rr(-.2, .2));
-      }
+      /* ✅ v0.9.1: ОБЛОМКИ НА КРЫШАХ УДАЛЕНЫ (просьба владельца «убери
+         летающие кирпичные стены»): руинные глыбы/кирпичи над крышами
+         больше не генерируются. Параметр ruinTop остался для совместимости
+         вызовов, но теперь всегда false */
       det(new THREE.BoxGeometry(1.6, 2.4, .3), 0, 1.2, d / 2 + .05);
       det(new THREE.BoxGeometry(2.4, .18, 1), 0, .09, d / 2 + .5);
       det(new THREE.BoxGeometry(2.8, .18, 1.4), 0, 0, d / 2 + .7);
@@ -856,24 +831,19 @@ window.BrixCity = (function () {
       var g = new THREE.BoxGeometry(w, h, d); g.applyMatrix4(_m); return g;
     }
 
-    building(-42, -14, 14, 10, 14, 4, 5, 'plaster', .05, true, true);
-    /* обломок дома рядом */
-    b.box(M.plaster, 4.5, 3.6, 3.6, -48, 1.8, -19, { ry: .3, rz: .12 });
-    b.box(M.plaster, 2.6, 2.2, 2.6, -50, 1.1, -16, { ry: -.2, rz: -.1 });
-    for (var bi2 = 0; bi2 < 6; bi2++)
-      b.box(M.woodDark, .18, .18, rr(3, 5), -42 + rr(-5, 5), 14 + rr(0, 1), -14 + rr(-3, 3), rr(-.5, .5), rr(0, 3), rr(-.4, .4));
-    b.solidR(-49, -18, 6, 5, 0, 3.8);
-    building(-24, -38, 16, 9, 10, 3, 6, 'brick', -.04, true, false);
-    building(6, -40, 9, 9, 13, 4, 3, 'plaster', .1, true, false);
-    building(-10, 52, 12, 9, 8, 3, 4, 'plaster', .03, true, false);
-    /* обрушенный угол */
-    b.box(M.brick, 5, 4.4, 7, -16, 2.2, 52, { rz: -.06 });
-    b.box(M.brick, 3.4, 2.2, 4.4, -19, 1.1, 49, { ry: .4, rz: .1 });
-    b.box(M.brick, 1.8, 1.1, 1.8, -21, .55, 55);
-    b.solidR(-17, 52, 8, 8, 0, 4.4);
+    building(-42, -14, 14, 10, 14, 4, 5, 'plaster', .05, false, true);
+    /* ✅ v0.9.1: ОБЛОМКИ ДОМА И ТОРЧАЩИЕ БАЛКИ УДАЛЕНЫ (просьба владельца
+       «убери летающие кирпичные стены»): наклонные куски штукатурки у
+       дома и балки над крышей больше не ставятся, коллайдер их кучи тоже */
+    building(-24, -38, 16, 9, 10, 3, 6, 'brick', -.04, false, false);
+    building(6, -40, 9, 9, 13, 4, 3, 'plaster', .1, false, false);
+    building(-10, 52, 12, 9, 8, 3, 4, 'plaster', .03, false, false);
+    /* ✅ v0.9.1: ОБРУШЕННЫЙ УГОЛ ИЗ КИРПИЧА УДАЛЁН (просьба владельца):
+       три наклонные кирпичные стены у северной стены больше не висят
+       в воздухе, коллайдер удалён вместе с ними */
 
     /* ---------- АВТОБАЗА №2 (порт AUTO DEPOT) ---------- */
-    building(30, 44, 18, 12, 7.5, 2, 4, 'brick', 0, true, false);
+    building(30, 44, 18, 12, 7.5, 2, 4, 'brick', 0, false, false);
     /* рамы + ангарные ворота (средние открыты) */
     for (var gxI = 0; gxI < 3; gxI++) {
       var gxx = [24, 30, 36][gxI];
@@ -1002,6 +972,10 @@ window.BrixCity = (function () {
       wireMesh.castShadow = true;
       b.attach(wireMesh);
     }
+    /* ✅ v0.9.1 ФОНАРИ: у каждого столба появляется СВЕТЯЩАЯСЯ КОЛБА под
+       козырьком (один материал на все фонари — единый меш) + в build()
+       над колбой ставится PointLight. Включаются/гаснут АВТОМАТИЧЕСКИ
+       в 21:00 / 07:00 (tickLamps) — см. блок ОПТИМИЗАЦИЯ СВЕТА ниже */
     var lampDefs = [[-20, 18, 0, false], [20, 18, Math.PI, false], [-20, -18, 0, true], [20, -18, Math.PI, false]];
     for (var lmi = 0; lmi < 4; lmi++) {
       var ld = lampDefs[lmi];
@@ -1010,6 +984,10 @@ window.BrixCity = (function () {
       b.box(M.darkMetal, 1.5, .08, .08, ld[0] + side * .7, 6.3, ld[1]);
       b.box(M.darkMetal, .55, .16, .28, ld[0] + side * 1.35, 6.24, ld[1], { rz: ld[3] ? .5 : 0 });
       b.solidR(ld[0], ld[1], .35, .35, 0, 6.4);
+      if (!lampBulbMat) lampBulbMat = new THREE.MeshStandardMaterial({
+        color: 0x2c2b26, emissive: 0xffd9a0, emissiveIntensity: 0, roughness: .55
+      });
+      b.box(lampBulbMat, .42, .12, .2, ld[0] + side * 1.35, 6.1, ld[1]);
     }
 
     /* ================= ПРОПСЫ (порт PROPS) =================
@@ -1059,29 +1037,10 @@ window.BrixCity = (function () {
       b.push(makePlane(pm, 1, 1.4, pd.x, pd.y, pd.z, pd.ry), pm);
     }
     /* ✅ v0.9.0: доски-обрезки у стен УДАЛЕНЫ (мусор) */
-    /* камни и кирпичи (кучи) */
-    var piles = [[-49, -18, 3.5], [-17, 52, 4], [16, 62, 2.6], [6, -35, 2.6], [-24, -33, 2.6], [40, 54, 2.2], [-10, 47, 2.6],
-      [52, -36, 2.2], [0, -44, 3], [-54, 44, 2.6], [30, 20, 2], [-44, -30, 2.4]];
-    for (var pli = 0; pli < piles.length; pli++) {
-      var pile = piles[pli], nR = Math.floor(pile[2] * 8);
-      for (var rki = 0; rki < nR; rki++) {
-        var ang = rng() * Math.PI * 2, dd = rng() * pile[2];
-        var rockG = new THREE.IcosahedronGeometry(.5, 0);
-        b.place(rockG, pile[0] + Math.cos(ang) * dd,
-          rr(.05, .5) * (1 - dd / pile[2]) + .1, pile[1] + Math.sin(ang) * dd,
-          rng() * 3, rng() * 3, rng() * 3);
-        _s1.set(rr(.3, 1.3), rr(.25, .9), rr(.3, 1.3));
-        _q.identity(); _m.compose(_p.set(0, 0, 0), _q, _s1); rockG.applyMatrix4(_m);
-        _s1.set(1, 1, 1);
-        b.push(rockG, M.concreteDark);
-      }
-      for (var brI2 = 0; brI2 < 10 + Math.floor(rng() * 10); brI2++) {
-        var ang2 = rng() * Math.PI * 2, dd2 = rng() * (pile[2] + 1.5);
-        b.box(M.brickLoose, .24, .11, .12, pile[0] + Math.cos(ang2) * dd2, .06, pile[1] + Math.sin(ang2) * dd2,
-          { ry: rng() * 3, rz: rr(-.1, .1) });
-      }
-      if (pile[2] > 3) b.solidR(pile[0], pile[1], pile[2] * 1.2, pile[2] * 1.2, 0, 1.2);
-    }
+    /* ✅ v0.9.1 КУЧИ КАМНЕЙ И КИРПИЧЕЙ УДАЛЕНЫ (просьба владельца «много
+       мусора на середине карты — убери всё»): 12 куч с камнями и
+       россыпью кирпичей больше не генерируются, их коллайдеры тоже.
+       Город остаётся чистым: только уличная инфраструктура */
     /* ✅ v0.9.0: бумага / бутылки / банки (146 объектов мелкого мусора)
        УДАЛЕНЫ — из-за них город казался свалкой и проседал FPS */
 
@@ -1256,6 +1215,15 @@ window.BrixCity = (function () {
     makeVending(PV.x + 1.6, PV.z + PV.d / 2 - .62, 0, 'OUT...', '---', 'med', true);
     makeVending(PV.x - PV.w / 2 + .62, PV.z - 1.1, Math.PI / 2, 'OUT...', '---', 'med', true);
 
+    /* ================= ПЕРЕРАБОТЧИК (v0.9.2) =================
+       Стационарная машина в городе — модель владельца recycler.glb
+       (грузится в build() отдельным мешем). Здесь — бетонный плинтус
+       и коллайдер: локальная позиция (-36, 44), восточнее павильона,
+       лицом к площади. F у машины — меню переработки (BrixRecycler) */
+    var RC = { x: -36, z: 44 };
+    b.box(M.concreteDark, 2.2, .35, 1.7, RC.x, .175, RC.z, { tile: 1 });
+    b.solidR(RC.x, RC.z, 2.2, 1.7, 0, 2.1);
+
     /* ✅ v0.9.0 КУСТЫ ВНУТРИ СТЕН УДАЛЕНЫ (просьба владельца «убери
        кусты»): 140 кустов-плоскостей больше не растут на улицах и во
        дворах «МИРНОГО». Сухая растительность осталась только в пустыне
@@ -1273,7 +1241,13 @@ window.BrixCity = (function () {
     if (b.attached) {
       for (var ai = 0; ai < b.attached.length; ai++) group.add(b.attached[ai]);
     }
-    return { group: group, solids: b.solids, machines: machines };
+    /* ✅ v0.9.1: мировые позиции ГОЛОВ фонарей (для PointLight в build()) */
+    var lampHeads = lampDefs.map(function (ld) {
+      var side = (ld[2] === 0) ? 1 : -1;
+      return [ld[0] + side * 1.35, ld[1]];
+    });
+    return { group: group, solids: b.solids, machines: machines,
+      lamps: lampHeads, rec: [RC.x, RC.z] };   /* ✅ v0.9.2: + позиция переработчика */
   }
 
   /* слияние геометрий С ВЕРШИННЫМИ ЦВЕТАМИ (кусты) */
@@ -1368,6 +1342,12 @@ window.BrixCity = (function () {
   var geosAll = [], matsAll = [];
   var vendList = [];     // мировые позиции работающих автоматов
   var lights = [];       // точечные источники города (убираются в dispose)
+  var lampLights = [];   // ✅ v0.9.1: PointLight уличных фонарей (21:00→07:00)
+  var lampBulbMat = null; // ✅ v0.9.1: материал колб фонарей (emissive ночью)
+  /* ✅ v0.9.2 ПЕРЕРАБОТЧИК: мировая позиция + группа модели + материалы
+     сигнальных лампочек (light_red — стоит, light_green — работает) */
+  var recyclerPos = null, recyclerGroup = null;
+  var recMats = null, recGlowOn = false;
 
   /** локальный AABB → мировой (поворот кратен 90° — оси совпадают) */
   function worldBox(s, gx, gy, gz, yaw) {
@@ -1418,9 +1398,89 @@ window.BrixCity = (function () {
       l3.position.set(pvW[0], gy + 1.6, pvW[1] + 1.4 * cosr);
       scene.add(l3); lights.push(l3);
     }
+    /* ✅ v0.9.1 ФОНАРИ ГОРОДА: PointLight над колбой каждого фонаря.
+       Включаются АВТОМАТИЧЕСКИ в 21:00 и гаснут в 07:00 (tickLamps,
+       по игровым часам BrixEnvironment). Без теней; дальность 17 м —
+       4 тёплых источника на весь город (дёшево для GPU) */
+    lampLights = [];
+    for (var lgi = 0; lgi < (parts.lamps || []).length; lgi++) {
+      var lw = worldPos(parts.lamps[lgi][0], parts.lamps[lgi][1]);
+      var lg = new THREE.PointLight(0xffd9a0, 0, 17, 2);
+      lg.position.set(lw[0], gy + 6.05, lw[1]);
+      lg.castShadow = false;
+      lg.visible = false;               // включит tickLamps в 21:00
+      scene.add(lg); lights.push(lg); lampLights.push(lg);
+    }
     /* AABB коллайдеры */
     for (var si = 0; si < parts.solids.length; si++) {
       boxes.push(worldBox(parts.solids[si], s.x, gy, s.z, s.rot));
+    }
+    /* ✅ v0.9.2 ПЕРЕРАБОТЧИК: мировая позиция для F-взаимодействия
+       (recyclerNear) + загрузка модели владельца (recycler.glb).
+       База модели ставится на плинтус, высота нормализуется до 1.9 м;
+       материалы light_red/light_green — индикация работы (setRecyclerGlow) */
+    var rcW = worldPos(parts.rec[0], parts.rec[1]);
+    recyclerPos = { x: rcW[0], y: gy, z: rcW[1] };
+    recyclerGroup = null; recMats = null; recGlowOn = false;
+    if (window.BrixGLB && !window.BRIX_PVP) {
+      var rcUrl = window.BrixAsset ? BrixAsset('assets/models/recycler.glb')
+        : 'assets/models/recycler.glb';
+      BrixGLB.load(rcUrl, function (g) {
+        if (!sceneRef) return;                    // город уже убрали
+        /* нормализация: база на плинтус (y=.35), высота 1.9 м.
+           Модель Sketchfab: реальный размер ~0.02 (масштаб запечён
+           в матрицах нод) — Box3 учитывает их, k ≈ 112 возвращает
+           машине нормальные габариты */
+        var bb = new THREE.Box3().setFromObject(g);
+        var sz = bb.getSize(new THREE.Vector3());
+        var k = 1.9 / Math.max(sz.y, 0.01);
+        g.scale.setScalar(k);
+        bb.setFromObject(g);
+        var ctr = bb.getCenter(new THREE.Vector3());
+        g.position.set(rcW[0] - ctr.x, gy + .35 - bb.min.y, rcW[1] - ctr.z);
+        g.rotation.y = s.rot;                     // лицом как город (подгонка)
+        g.traverse(function (o) {
+          if (!o.isMesh) return;
+          o.castShadow = true; o.receiveShadow = true;
+          var mn = o.material && o.material.name ? o.material.name.toLowerCase() : '';
+          /* плоскости-ловушки теней из Blender/Cycles (shadows,
+             shadowboxes) в игре не нужны — просто скрываем */
+          if (mn.indexOf('shadow') >= 0) { o.visible = false; return; }
+          if (mn.indexOf('light_red') >= 0) {
+            recMats = recMats || {};
+            recMats.red = o.material;
+          } else if (mn.indexOf('light_green') >= 0) {
+            recMats = recMats || {};
+            recMats.green = o.material;
+          }
+          /* ✅ ГЛАВНЫЙ ФИКС «НЕ ВИДНО»: у модели НЕТ albedo-текстуры,
+             baseColor белый и metalness=1 (дефолт glTF) — в сцене игры
+             без env-map полностью металлическая поверхность рендерится
+             ЧЁРНОЙ и сливается с землёй. Без albedo-карты форсируем
+             диэлектрик и тинтуем по имени материала (индикаторы —
+             своим цветом, корпус — сталь) */
+          if (o.material && !o.material.map) {
+            var m2 = o.material;
+            m2.metalnessMap = null;
+            if (mn.indexOf('light_red') >= 0) {
+              m2.color.set(0xff3524);
+              m2.metalness = 0.1; m2.roughness = 0.45;
+            } else if (mn.indexOf('light_green') >= 0) {
+              m2.color.set(0x39ff6a);
+              m2.metalness = 0.1; m2.roughness = 0.45;
+            } else if (mn.indexOf('recycler') >= 0) {
+              m2.color.set(0x8f959c);             // сталь корпуса
+              m2.metalness = 0.45; m2.roughness = 0.62;
+            } else {
+              m2.metalness = 0.25;
+              m2.roughness = Math.max(0.72, m2.roughness);
+            }
+          }
+        });
+        sceneRef.add(g);
+        recyclerGroup = g;
+        applyRecGlow();                           // применить текущее состояние
+      });
     }
     /* работающие автоматы → мировые координаты (для F-взаимодействия) */
     vendList = [];
@@ -1443,6 +1503,49 @@ window.BrixCity = (function () {
     return api;
   }
 
+  /* ✅ v0.9.2: индикация переработчика — зелёная лампочка горит, когда
+     машина работает, красная — когда стоит (материалы из GLB владельца) */
+  function applyRecGlow() {
+    if (!recMats) return;
+    var eOn = recGlowOn ? 1.6 : 0.05;
+    var eOff = recGlowOn ? 0.05 : 1.6;
+    if (recMats.green && 'emissiveIntensity' in recMats.green) {
+      recMats.green.emissive = recMats.green.emissive || new THREE.Color(0x39ff6a);
+      recMats.green.emissiveIntensity = eOn;
+    }
+    if (recMats.red && 'emissiveIntensity' in recMats.red) {
+      recMats.red.emissive = recMats.red.emissive || new THREE.Color(0xff3524);
+      recMats.red.emissiveIntensity = eOff;
+    }
+  }
+  function setRecyclerGlow(on) {
+    recGlowOn = !!on;
+    applyRecGlow();
+  }
+
+  /* ✅ v0.9.2: точка переработчика (для дистанции звука в BrixRecycler) */
+  function recyclerPoint() {
+    return recyclerPos ? { x: recyclerPos.x, y: recyclerPos.y, z: recyclerPos.z } : null;
+  }
+
+  /* ✅ v0.9.2: F у переработчика — расстояние + прицел (конус ~10°,
+     как у автоматов/грибов). Возвращает true, если машина под прицелом */
+  function recyclerNear(pos, maxDist, dir) {
+    if (!inited || !recyclerPos) return false;
+    maxDist = maxDist || 3.5;
+    var dx = recyclerPos.x - pos.x, dz = recyclerPos.z - pos.z;
+    var d = Math.sqrt(dx * dx + dz * dz);
+    if (d > maxDist) return false;
+    if (dir) {
+      var fl = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
+      if (fl > 0.0001 && d > 0.0001) {
+        var dirHx = dir.x / fl, dirHz = dir.z / fl;
+        if ((dx / d) * dirHx + (dz / d) * dirHz < 0.985) return false;
+      }
+    }
+    return true;
+  }
+
   /** пол под ногами: верх ящиков/паллет/барьеров/боньек (контракт barn) */
   function floorAt(x, z, feetY) {
     if (!inited) return null;
@@ -1457,27 +1560,103 @@ window.BrixCity = (function () {
     return best;
   }
 
-  /** ближайший РАБОЧИЙ автомат (для подсказки [F] и открытия магазина) */
-  function vendNear(pos, maxDist) {
+  /* ============================================================
+     ✅ v0.9.1 ФОНАРИ + ОПТИМИЗАЦИЯ СВЕТА
+     • Уличные фонари сами включаются в 21:00 и гаснут в 07:00
+       (по игровым часам BrixEnvironment.cur.clock); яркость меняется
+       плавно (~1.5 с), колбы светятся вместе с фонарём.
+     • Оптимизация: КАЖДЫЙ источник города (4 фонаря + 3 павильона)
+       получает visible=false, когда игрок дальше 140 м от центра
+       города — Three.js считает реальные PointLight в шейдере даже
+       для дальних объектов, так что это главный выигрыш FPS.
+       Ни один городской свет не кастует тени.
+     Вызывается каждый кадр из env-блока gameworld.js.
+     ============================================================ */
+  var LAMP_ON_MIN = 21 * 60;      // 21:00 — включить
+  var LAMP_OFF_MIN = 7 * 60;      // 07:00 — погасить
+  var LAMP_INT = 1.6;             // яркость фонаря ночью
+  var BULB_INT = 1.3;             // свечение колбы ночью
+  var LIGHT_CULL_D2 = 140 * 140;  // дальнее отключение источников города
+  function clockMinutes() {
+    var c = (window.BrixEnvironment && BrixEnvironment.cur &&
+             BrixEnvironment.cur.clock) || '';
+    var m = /^(\d{1,2}):(\d{2})$/.exec(String(c));
+    return m ? ((+m[1]) * 60 + (+m[2])) : 12 * 60;   // нет часов → полдень
+  }
+  function tickLamps(dt, playerPos) {
+    if (!inited) return;
+    var mins = clockMinutes();
+    var night = mins >= LAMP_ON_MIN || mins < LAMP_OFF_MIN;   // 21:00…07:00
+    var lerpK = Math.min(1, (dt || 0.016) * 1.5);
+    if (lampBulbMat) {
+      lampBulbMat.emissiveIntensity +=
+        ((night ? BULB_INT : 0) - lampBulbMat.emissiveIntensity) * lerpK;
+    }
+    /* дальний culling: игрок далеко от города — все источники спят */
+    var cull = false;
+    if (playerPos && spot) {
+      var cdx = playerPos.x - spot.x, cdz = playerPos.z - spot.z;
+      cull = (cdx * cdx + cdz * cdz) > LIGHT_CULL_D2;
+    }
+    for (var i = 0; i < lampLights.length; i++) {
+      var li = lampLights[i];
+      li.intensity += ((night ? LAMP_INT : 0) - li.intensity) * lerpK;
+      li.visible = !cull && li.intensity > 0.04;
+    }
+    /* павильон (вывеска/тёплый/CRT) — та же оптимизация по дистанции */
+    for (var j = 0; j < lights.length; j++) {
+      var lj = lights[j];
+      if (lampLights.indexOf(lj) >= 0) continue;
+      lj.visible = !cull;
+    }
+  }
+
+  /** ближайший РАБОЧИЙ автомат (для подсказки [F] и открытия магазина).
+      ✅ v0.9.1: dir — направление ВЗГЛЯДА (камера): автомат срабатывает
+      ТОЛЬКО когда прицел наведён на него (горизонтальный конус ~10°,
+      как у ящиков BrixProps.nearestPickup и у грибов), а не «просто
+      стоять рядом» */
+  var VEND_AIM_COS = Math.cos(10 * Math.PI / 180);   // конус ~10°
+  function vendNear(pos, maxDist, dir) {
     if (!inited) return null;
     maxDist = maxDist || 3.0;
+    var dirH = null;
+    if (dir) {
+      var fl = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
+      if (fl > 0.0001) dirH = { x: dir.x / fl, z: dir.z / fl };
+    }
+    function aimed(dx, dz) {
+      if (!dirH) return true;
+      var l = Math.sqrt(dx * dx + dz * dz);
+      if (l < 0.0001) return true;
+      return (dx / l) * dirH.x + (dz / l) * dirH.z >= VEND_AIM_COS;
+    }
     var best = null, bestD = maxDist;
     for (var i = 0; i < vendList.length; i++) {
       var v = vendList[i];
       var dx = v.x - pos.x, dz = v.z - pos.z;
       var d = Math.sqrt(dx * dx + dz * dz);
-      if (d < bestD) { bestD = d; best = v; }
+      if (d < bestD && aimed(dx, dz)) { bestD = d; best = v; }
     }
     return best;
   }
 
   function dispose() {
+    /* ✅ v0.9.2: сначала убрать модель переработчика (она добавлена в
+       сцену напрямую, не в merged-группу города) */
+    if (sceneRef && recyclerGroup) {
+      sceneRef.remove(recyclerGroup);
+      recyclerGroup = null;
+    }
     if (sceneRef) {
       if (groupRef) sceneRef.remove(groupRef);
       for (var i = 0; i < lights.length; i++) sceneRef.remove(lights[i]);
     }
     sceneRef = null; groupRef = null;
     lights.length = 0;
+    lampLights = [];
+    lampBulbMat = null;      // ✅ v0.9.1: пересоздастся при rebuild
+    recyclerPos = null; recMats = null; recGlowOn = false;
     geosAll.forEach(function (g) { g.dispose(); });
     geosAll.length = 0;
     matsAll.length = 0;
@@ -1633,9 +1812,11 @@ window.BrixCity = (function () {
   }
 
   function closeShop() {
-    if (!shopRoot) return;
+    if (!shopRoot || shopRoot.classList.contains('hidden')) return;
     shopRoot.classList.add('hidden');
     shopCur = null;
+    /* ✅ v0.9.2: клик по выходу — звук интерфейса (ui_click владельца) */
+    if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
   }
 
   var api = {
@@ -1644,6 +1825,11 @@ window.BrixCity = (function () {
     floorAt: floorAt,
     blocks: blocks,
     vendNear: vendNear,
+    tickLamps: tickLamps,     /* ✅ v0.9.1: фонари 21:00→07:00 + culling света */
+    /* ✅ v0.9.2 ПЕРЕРАБОТЧИК: позиция/прицел/индикация работы */
+    recyclerPoint: recyclerPoint,
+    recyclerNear: recyclerNear,
+    setRecyclerGlow: setRecyclerGlow,
     openShop: openShop,
     closeShop: closeShop,
     isShopOpen: isShopOpen,

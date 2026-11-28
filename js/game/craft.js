@@ -568,6 +568,9 @@ window.BrixCraft = (function () {
   function close() {
     if (!open) return;
     open = false;
+    /* ✅ v0.9.3: звук закрытия крафта (ui_click владельца; menuAudio
+       в игре молчит — BrixSfx работает всегда, как у печки/лут-меню) */
+    if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
     if (root) {
       root.classList.add('hidden');
       closeSkinMenu();   // ✅ v0.4.60: список скинов не переживает панель

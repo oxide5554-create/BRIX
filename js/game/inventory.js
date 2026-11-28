@@ -750,6 +750,10 @@ window.BrixInventory = (function () {
     this.isOpen = !this.isOpen;
     this.dom.inv.classList.toggle('hidden', !this.isOpen);
     this.dom.hotbar.classList.toggle('hidden', this.isOpen);
+    /* ✅ v0.9.2: закрытие инвентаря (E/Esc/крестик) — звук интерфейса */
+    if (!this.isOpen && window.BrixSfx) {
+      BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
+    }
     if (this.isOpen) {
       this.renderInventory();
       this._applyLang();

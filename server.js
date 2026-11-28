@@ -735,6 +735,16 @@ const Airdrops = (REALM === 'brixland' || REALM === 'brixwipe')
    синхронизируется и сохраняется как у аирдропов — см. brix-vines.js */
 /* ✅ v0.5.22: лозы с тыквами — и в вайп-мире (выживание как в BrixLand) */
 const Vines = (REALM === 'brixland' || REALM === 'brixwipe') ? require('./brix-vines.js') : null;
+/* ✅ v0.9.1 ГРИБЫ: сбор синхронизируется ('mushTake' → 'mushUpd' ВСЕМ),
+   регенерация 5 МИН тикает на сервере 1 ГЦ, состояние в world-objs.json —
+   см. brix-mush.js (как у лоз, но без координат: расстановка грибов
+   детерминированная на клиенте, сервер хранит только индексы) */
+const Mush = (REALM === 'brixland' || REALM === 'brixwipe') ? require('./brix-mush.js') : null;
+/* ✅ v0.9.2 ПЕРЕРАБОТЧИК: машина в городе — сервер тикает циклы 1 ГЦ,
+   рассылает 'recst' ВСЕМ (все видят содержимое и слышат гул с затуханием
+   по дистанции; зашедший позже получает welcome.recycler), состояние
+   в world-objs.json — переживает рестарт. См. brix-recycler.js */
+const Recycler = (REALM === 'brixland' || REALM === 'brixwipe') ? require('./brix-recycler.js') : null;
 function makeObjRng(seed) {
   let a = (seed === undefined ? OBJ_SEED : seed) | 0;
   return () => {
@@ -1004,6 +1014,12 @@ function writeWorldNow() {
       /* ✅ v0.5.21: ТЫКВЕННЫЕ ЛОЗЫ — состояние тыквы каждой лозы
          (g: висит/сорвана, t: когда вырастет снова), переживает рестарт */
       vines: worldObjs.vines || [],
+      /* ✅ v0.9.1: ГРИБЫ — сорванные {индекс: когда вырастет (epoch мс)},
+         регенерация 5 мин тикает на сервере, переживает рестарт */
+      mush: worldObjs.mush || {},
+      /* ✅ v0.9.2: ПЕРЕРАБОТЧИК — {on, in, out, prog, lastTick},
+         переживает рестарт, как печки */
+      recycler: worldObjs.recycler || null,
       cb: worldObjs.cb.map((c) => ({
         id: c.id, x: c.x, z: c.z, rot: c.rot, item: c.item, seed: c.seed, mil: c.mil,
         taken: c.taken, gone: c.gone, loot: c.loot,
@@ -1269,6 +1285,11 @@ function loadWorldObjs() {
       adrops: adrops,
       /* ✅ v0.5.21: тыквенные лозы (g — висит ли тыква, t — когда вырастет) */
       vines: Array.isArray(j.vines) ? j.vines : [],
+      /* ✅ v0.9.1: сорванные грибы {i: когда вырастет (epoch мс)} */
+      mush: (j.mush && typeof j.mush === 'object' && !Array.isArray(j.mush)) ? j.mush : {},
+      /* ✅ v0.9.2: переработчик {on, in, out, prog, lastTick} */
+      recycler: (j.recycler && typeof j.recycler === 'object' && !Array.isArray(j.recycler))
+        ? j.recycler : null,
       adropSeq: adrops.reduce((m, d) => Math.max(m, Number(String(d.id).slice(2)) || 0), 0),
       /* ✅ v0.4.62: надгробия сломанных — читаем, последние 600 */
       btomb: Array.isArray(j.btomb) ? j.btomb.map(String).slice(-600) : [],
@@ -1370,6 +1391,12 @@ worldObjs.adrops = Array.isArray(worldObjs.adrops) ? worldObjs.adrops : [];
 worldObjs.adropSeq = worldObjs.adropSeq | 0;
 /* ✅ v0.5.21: лозы из сейва (не было — заполнит Vines.init по формуле) */
 worldObjs.vines = Array.isArray(worldObjs.vines) ? worldObjs.vines : [];
+/* ✅ v0.9.1: сорванные грибы из сейва (не было — заполнит Mush.init) */
+worldObjs.mush = (worldObjs.mush && typeof worldObjs.mush === 'object' &&
+  !Array.isArray(worldObjs.mush)) ? worldObjs.mush : {};
+/* ✅ v0.9.2: переработчик из сейва (не было — заполнит Recycler.init) */
+worldObjs.recycler = (worldObjs.recycler && typeof worldObjs.recycler === 'object' &&
+  !Array.isArray(worldObjs.recycler)) ? worldObjs.recycler : null;
 if (worldObjs.adrops.length) {
   console.log('[air] восстановлено ящиков из сейва: ' + worldObjs.adrops.length +
     ' (падают: ' + worldObjs.adrops.filter((d) => d.st === 'fall').length + ')');
@@ -2729,7 +2756,11 @@ server.on('upgrade', (req, sock) => {
               iron: world.ores.iron.slice(),
               sulfur: world.ores.sulfur.slice(),
               stone: world.ores.stone.slice()
-            }
+            },
+            /* ✅ v0.9.1 ГРИБЫ: сорванные [индекс, когда вырастет] —
+               клиент спрячет свои детерминированные грибы до регенерации
+               (5 мин тикают на сервере, переживают рестарт) */
+            mush: Mush ? Mush.snapshot() : []
           } : null,
       /* ✅ v0.4.10: постройки — публичные копии без кода замка,
          dunl — замки, которые ЭТОТ игрок уже разгадал */
@@ -2748,6 +2779,9 @@ server.on('upgrade', (req, sock) => {
           /* ✅ v0.5.21 ТЫКВЕННЫЕ ЛОЗЫ: состояние всех тыкв (висит/сорвана,
              когда вырастет) — клиент наложит на свои детерминированные лозы */
           vines: Vines ? Vines.snapshot() : undefined,
+          /* ✅ v0.9.2 ПЕРЕРАБОТЧИК: состояние машины (on/ввод/вывод/прогресс) —
+             зашедший позже сразу видит и слышит работающий переработчик */
+          recycler: Recycler ? Recycler.snapshot() : undefined,
           /* ✅ v0.5.0 ПВП-АРЕНА: боты «ПОЛИГОНА» + счёт команд + своя
              команда (✅ v0.5.16 автобаланс: СТАЛЬ или ПЛАМЯ — где меньше
              живых людей). Клиент строит бот-вью сразу, счётчик килов
@@ -3428,6 +3462,42 @@ server.on('upgrade', (req, sock) => {
           if (Vines) Vines.handleTake(p, msg);
           break;
         }
+        /* ============================================================
+           ✅ v0.9.1 ГРИБЫ: 'mushTake' {i} — игрок сорвал гриб. Сервер —
+           авторитет состояния: гонка «двое сорвали один гриб» решается
+           'mushDeny' (клиент откатит выдачу), всем 'mushUpd' (гриб
+           исчезает у всех), регенерация через 5 МИН (brix-mush.js,
+           состояние — world-objs.json)
+           ============================================================ */
+        case 'mushTake': {
+          if (Mush) Mush.handleTake(p, msg);
+          break;
+        }
+        /* ============================================================
+           ✅ v0.9.2 ПЕРЕРАБОТЧИК (машина в городе): положить предмет
+           ('recput' — только из таблицы переработки, сырьё отклоняется),
+           забрать из ввода/вывода ('rectakein'/'rectakeout' — отказ
+           'recdeny' с tid: клиент откатит оптимистичный инвентарь),
+           пуск/стоп ('rectog'). Сервер тикает циклы 1 ГЦ и рассылает
+           ВСЕМ 'recst' — содержимое и гул видят/слышат все, состояние
+           переживает рестарт (brix-recycler.js)
+           ============================================================ */
+        case 'recput': {
+          if (Recycler) Recycler.handlePut(p, msg);
+          break;
+        }
+        case 'rectakein': {
+          if (Recycler) Recycler.handleTakeIn(p, msg);
+          break;
+        }
+        case 'rectakeout': {
+          if (Recycler) Recycler.handleTakeOut(p, msg);
+          break;
+        }
+        case 'rectog': {
+          if (Recycler) Recycler.handleTog(p);
+          break;
+        }
         /* F у трупа: сервер отвечает текущим содержимым */
         case 'corpseOpen': {
           const cc = worldObjs.corpses.find((x) => x.id === String(msg.id || ''));
@@ -4053,6 +4123,24 @@ if (Vines) setInterval(() => {
   }
 }, 1000);
 
+/* ✅ v0.9.1 ГРИБЫ: init НИЖЕ по модулю (worldObjs уже загружен), тик 1 ГЦ —
+   регенерация сорванных грибов (5 МИН после сбора) и рассылка 'mushUpd' */
+if (Mush) setInterval(() => {
+  try { Mush.tick(); } catch (eMushTick) {
+    console.log('[mush] ошибка шага сима (сервер работает дальше): ' + eMushTick.message);
+  }
+}, 1000);
+
+/* ✅ v0.9.2 ПЕРЕРАБОТЧИК: тик 1 ГЦ — циклы слотов ввода (труба/пружина
+   по 2 шт за цикл, у каждого предмета своё время), догон до 10 с после
+   лага/рестарта; всё переработано → машина сама гаснет; каждое изменение
+   → ВСЕМ 'recst' (содержимое/прогресс у всех, гул по on-переходам) */
+if (Recycler) setInterval(() => {
+  try { Recycler.tick(); } catch (eRecTick) {
+    console.log('[rec] ошибка шага сима (сервер работает дальше): ' + eRecTick.message);
+  }
+}, 1000);
+
 /* ============================================================
    ✅ v0.4.34 ХОЛОД (зимний апдейт, этап 1) — АВТОРИТЕТ СЕРВЕРА.
    Зима = высокие горы со снегом. Высоту рельефа сервер считает
@@ -4485,6 +4573,34 @@ if (Vines) {
   });
 }
 
+/* ✅ v0.9.1 ГРИБЫ: init сразу после лоз — worldObjs загружен
+   (сорванные из сейва), тик регенерации — интервал выше */
+if (Mush) {
+  Mush.init({
+    broadcast: broadcast,
+    worldObjs: worldObjs,
+    markDirty: markDirty,
+    writeWorldNow: writeWorldNow
+  });
+}
+
+/* ✅ v0.9.2 ПЕРЕРАБОТЧИК: init сразу после грибов (worldObjs загружен;
+   brixCityPad — центр площадки города для дистанционной проверки) */
+if (Recycler) {
+  Recycler.init({
+    broadcast: broadcast,
+    worldObjs: worldObjs,
+    cityPad: function () {
+      try {
+        const cp = brixCityPad();
+        return cp ? { x: cp.x, z: cp.z } : null;
+      } catch (eCp) { return null; }
+    },
+    markDirty: markDirty,
+    writeWorldNow: writeWorldNow
+  });
+}
+
 /* ============================================================
    ✅ v0.5.22 ВАЙП-СИСТЕМА (только реалм brixwipe, порт 8789).
    СЕРВЕР САМ ТИКАЕТ ВРЕМЯ ДО ВАЙПА (каждые СУТКИ) и в момент вайпа:
@@ -4610,6 +4726,17 @@ function wipeNow() {
   try { fs.writeFileSync(WIPE_FILE, JSON.stringify(WIPE, null, 2)); } catch (eW2) {}
   if (Vines) Vines.init({ broadcast, players, worldObjs, heightAt: brixHeightAt,
     fbm: brixFbm, markDirty, writeWorldNow });
+  /* ✅ v0.9.1: после вайпа и грибы все на месте (сорванные из сейва
+     стёрты вместе с world-objs) — переинициализация */
+  if (Mush) Mush.init({ broadcast, worldObjs, markDirty, writeWorldNow });
+  /* ✅ v0.9.2: после вайпа переработчик пустой и выключенный */
+  if (Recycler) Recycler.init({
+    broadcast, worldObjs,
+    cityPad: function () {
+      try { const cp = brixCityPad(); return cp ? { x: cp.x, z: cp.z } : null; }
+      catch (eCp2) { return null; }
+    },
+    markDirty, writeWorldNow });
   broadcast({ t: 'wipenow', seed: WIPE.seed }, null);
   console.log('[wipe] ===== ВАЙП ===== новый сид: ' + WIPE.seed +
     ', мир стёрт, следующий вайп через 24 ч');

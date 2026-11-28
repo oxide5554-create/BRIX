@@ -46,7 +46,10 @@ window.BrixFurnace = (function () {
     root.id = 'brixFurnace';
     root.className = 'hidden';
     root.style.cssText = 'position:fixed;inset:0;z-index:74;display:flex;' +
-      'align-items:center;justify-content:center;background:rgba(8,8,6,0.62);';
+      'align-items:center;justify-content:center;';
+    /* ✅ v0.9.3: фон-вуаль rgba(8,8,6,0.62) УДАЛЕНА (просьба владельца —
+       «убери фон задний у печки и у переработчика»); клик мимо панелей
+       по-прежнему закрывает окно (обработчик ниже) */
     var slotCss = 'position:relative;width:64px;height:64px;background:#211f1a;' +
       'border:1px solid #4a453c;border-radius:5px;display:flex;align-items:center;' +
       'justify-content:center;cursor:pointer;';
@@ -311,6 +314,8 @@ window.BrixFurnace = (function () {
 
   function close() {
     if (!isOpen()) return;
+    /* ✅ v0.9.2: клик по выходу — звук интерфейса (ui_click владельца) */
+    if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
     root.classList.add('hidden');
     curId = null;
     rec = null;

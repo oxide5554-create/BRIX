@@ -842,6 +842,20 @@ window.BrixWorld = (function () {
       rec.collider = c;
       treeRecords.push(rec);
     });
+    /* ✅ fix v0.9.1 «ДЕРЕВЬЯ НЕ РУБЯТСЯ»: recList у стволовых InstancedMesh
+       обязан ссылаться на ИГРОВЫЕ записи (woodLeft/state/gi/i), а не на
+       сырые placement-объекты. Регрессия v0.8.0: findTreeByHit возвращал
+       «сироту» без связи с рендером — звук рубки играл, древесина
+       начислялась, но дерево НЕ ТРЯСЛО, НЕ ВАЛИЛО и НЕ ПРЯТАЛО (тик
+       анимации обходит только treeRecords), и серверу уходил i=undefined
+       → удар засчитывался дереву №0. Заодно чинится снег арктических елей
+       (красил по rec.climate, которого у placement не было) и LOD деревьев.
+       Порядок записей вида совпадает с порядком инстансов (gi == instanceId) */
+    TREE_KINDS.forEach(function (kind) {
+      var kindRecsFix = treeRecords.filter(function (r) { return r.kind === kind; });
+      treeRecsByKind[kind] = kindRecsFix;
+      treeInstByKind[kind].forEach(function (im) { im.userData.recList = kindRecsFix; });
+    });
     /* ✅ v0.8.0: лог состава леса — владелец видит, сколько каких деревьев */
     (function () {
       var cnt = { pine: 0, lowpoly: 0, palm: 0 };
@@ -1364,8 +1378,13 @@ window.BrixWorld = (function () {
     /* ---- 4c. ✅ v0.8.0 ГРИБЫ (модели пользователя): обычный гриб
        (+15 ХП при поедании) и МУХОМОР (ЯДОВИТ, −15 ХП). Растут в лесу,
        сбор по F (mushAim/mushPick — F-цепочка в gameworld.js). Сорванный
-       гриб вырастает обратно через 7–11 минут (mushTick). Как трава —
-       сервер не синхронизирует (флора) */
+       гриб вырастает обратно через 5 МИНУТ.
+       ✅ v0.9.1 СИНХРОНИЗАЦИЯ: сорвал игрок → сервер ('mushTake' →
+       'mushUpd' ВСЕМ, brix-mush.js), регенерация 5 мин ТИКАЕТ НА СЕРВЕРЕ
+       и переживает рестарт. Для этого индексы грибов должны быть ОДИНАКОВЫ
+       у всех клиентов: расстановка детерминированная, и rng у грибов
+       теперь СВОЙ (не общий с папоротниками/кустами — любое изменение
+       их кода больше не сдвигает индексы грибов) */
     var mushModels = {};     // kind → { parts, size }
     var mushInsts = {};      // kind → [InstancedMesh, …] (у мухомора 3 меша)
     var mushRecords = [];    // { kind, gi, x, y, z, m0, taken, regrowT }
@@ -1382,10 +1401,11 @@ window.BrixWorld = (function () {
       mushModels.flyAgaric = extractParts(mGlbB);
       /* 2) расстановка: лес (тот же шум, что у деревьев/папоротников),
          мухомор — ~40% (он заметно ярче, пусть его чуть меньше) */
+      var mrng = N.makeRng(31337 + seedOffW());   // ✅ v0.9.1: свой сид грибов
       var placed = 0;
       for (var mi = 0; mi < 26000 && placed < MUSH_TARGET; mi++) {
-        var mx = (rng() - 0.5) * T.WORLD_SIZE * 0.94;
-        var mz = (rng() - 0.5) * T.WORLD_SIZE * 0.94;
+        var mx = (mrng() - 0.5) * T.WORLD_SIZE * 0.94;
+        var mz = (mrng() - 0.5) * T.WORLD_SIZE * 0.94;
         var mh = T.heightAt(mx, mz);
         if (mh < 3.2 || mh > 30) continue;
         if (N.fbm(mx * 0.008 + 50, mz * 0.008 + 80, 909, 3) < 0.5) continue;
@@ -1394,7 +1414,7 @@ window.BrixWorld = (function () {
         if (window.BrixRoad && BrixRoad.near(mx, mz, 2.6)) continue;
         if (window.BrixBarn && BrixBarn.blocks(mx, mz, 1)) continue;
         if (window.BrixCity && BrixCity.blocks(mx, mz, 1)) continue;
-        var kind = rng() < 0.4 ? 'flyAgaric' : 'mushroom';
+        var kind = mrng() < 0.4 ? 'flyAgaric' : 'mushroom';
         mushRecords.push({
           kind: kind,
           gi: 0,                       // заполнится ниже (индекс внутри вида)
@@ -1599,25 +1619,43 @@ window.BrixWorld = (function () {
       colliders: colliders,                    // ✅ v0.2.9: для физики игрока
       lighthouseBoxes: decorBoxes,             // ✅ v0.4.24: AABB маяка (стены/ступени/выступы)
       /* ✅ v0.8.0 ГРИБЫ: ближайший несорванный гриб в радиусе maxDist
-         (плановая дистанция по XZ) — индекс или −1 */
-      mushAim: function (pos, maxDist) {
+         — индекс или −1.
+         ✅ v0.9.1: dir — направление ВЗГЛЯДА (камера): гриб берётся
+         ТОЛЬКО когда прицел наведён на него (горизонтальный конус ~10°,
+         как у ящиков BrixProps.nearestPickup и у автомата), а не
+         «просто рядом» */
+      mushAim: function (pos, maxDist, dir) {
+        var AIM_COS = Math.cos(10 * Math.PI / 180);   // конус ~10°
+        var dirH = null;
+        if (dir) {
+          var fl = Math.sqrt(dir.x * dir.x + dir.z * dir.z);
+          if (fl > 0.0001) dirH = { x: dir.x / fl, z: dir.z / fl };
+        }
+        function aimed(dx, dz) {
+          if (!dirH) return true;
+          var l = Math.sqrt(dx * dx + dz * dz);
+          if (l < 0.0001) return true;
+          return (dx / l) * dirH.x + (dz / l) * dirH.z >= AIM_COS;
+        }
         var best = -1, bd = maxDist * maxDist;
         for (var ai = 0; ai < mushRecords.length; ai++) {
           var am = mushRecords[ai];
           if (am.taken) continue;
           var adx = am.x - pos.x, adz = am.z - pos.z;
           var add = adx * adx + adz * adz;
-          if (add < bd) { bd = add; best = ai; }
+          if (add < bd && aimed(adx, adz)) { bd = add; best = ai; }
         }
         return best;
       },
       /* ✅ v0.8.0 ГРИБЫ: сорвать гриб по индексу (mushAim) → { item, amt }
-         или null. Гриб прячется (scale ≈ 0) и вырастает через 7–11 мин */
-      mushPick: function (idx) {
+         или null. Гриб прячется (scale ≈ 0) и вырастает через 5 МИНУТ
+         (✅ v0.9.1: было 7–11 мин; в сетевой игре таймер пришлёт сервер —
+         regrowSec из 'mushUpd', локальный — запасной для соло) */
+      mushPick: function (idx, regrowSec) {
         var mp = mushRecords[idx];
         if (!mp || mp.taken) return null;
         mp.taken = true;
-        mp.regrowT = 420 + Math.floor(Math.random() * 240);
+        mp.regrowT = regrowSec || 300;
         (mushInsts[mp.kind] || []).forEach(function (im) {
           var hide = new THREE.Matrix4().makeTranslation(mp.x, mp.y, mp.z);
           hide.multiply(new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001));
@@ -1625,6 +1663,36 @@ window.BrixWorld = (function () {
           im.instanceMatrix.needsUpdate = true;
         });
         return { item: mp.kind, amt: 1 };
+      },
+      /* ✅ v0.9.1 СИНХРОНИЗАЦИЯ ГРИБОВ: авторитетное состояние от сервера
+         ('mushUpd'/'mushDeny'/welcome.mush) или другой вкладки.
+         on=1 — гриб СНОВА на месте: вернуть матрицу; on=0 — сорван:
+         спрятать, таймер регенерации из tMs (epoch мс сервера).
+         Возвращает kind записи (для отката выдачи при 'mushDeny') или null */
+      mushNet: function (idx, on, tMs) {
+        var mp = mushRecords[idx];
+        if (!mp) return null;
+        if (on) {
+          if (!mp.taken) return mp.kind;
+          mp.taken = false;
+          mp.regrowT = 0;
+          (mushInsts[mp.kind] || []).forEach(function (im) {
+            im.setMatrixAt(mp.gi, mp.m0);
+            im.instanceMatrix.needsUpdate = true;
+          });
+        } else {
+          if (tMs) mp.regrowT = Math.max(1, (tMs - Date.now()) / 1000);
+          if (!mp.taken) {
+            mp.taken = true;
+            (mushInsts[mp.kind] || []).forEach(function (im) {
+              var hide = new THREE.Matrix4().makeTranslation(mp.x, mp.y, mp.z);
+              hide.multiply(new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001));
+              im.setMatrixAt(mp.gi, hide);
+              im.instanceMatrix.needsUpdate = true;
+            });
+          }
+        }
+        return mp.kind;
       },
       mushrooms: mushRecords,                  // отладочный доступ (автотесты)
       /* ✅ v0.9.0: дальность прорисовки из настроек (слайдер, meters) */
@@ -1679,7 +1747,8 @@ window.BrixWorld = (function () {
         if (dirty) treeInst.forEach(function (im) { im.instanceMatrix.needsUpdate = true; });
 
         /* ✅ v0.8.0 ГРИБЫ: регенерация — сорванный гриб вырастает обратно
-           через 7–11 минут (декорация, как трава — сервер не синхронизирует) */
+           через 5 МИНУТ (✅ v0.9.1: в сетевой игре время пришлёт сервер —
+           этот тик лишь локальный запасной для соло/вкладок) */
         if (mushTick) mushTick(delta);
 
         // руда: тряска после удара (меши жилы — oreNodes[type].meshes)

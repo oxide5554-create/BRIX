@@ -352,6 +352,8 @@ window.BrixLootMenu = (function () {
 
   function close() {
     if (!root || root.classList.contains('hidden')) return;
+    /* ✅ v0.9.2: клик по выходу — звук интерфейса (ui_click владельца) */
+    if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
     var closingId = curId;              /* ✅ v0.4.22: id уходит в onClose (крышка сундука) */
     root.classList.add('hidden');
     curId = null;
