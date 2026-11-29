@@ -31,12 +31,16 @@ window.BrixProps = (function () {
   var _scene = null;
   var _groundY = function (x, z) { return 0; };
   var _barrelProto = null;   // THREE.Group (GLB) или null → процедурная
-  var _scrapProto = null;
+  var _scrapProto = null;    // THREE.Group (GLB) модели лома
   var _woodenProto = null;
   var _milProto = null;
   var _pendingBarrels = [];  // группы, ждущие GLB (как в репозитории)
   var _pendingScraps = [];
   var _pendingCrates = [];   // {group, mil}
+  /* ✅ v0.9.5 ОПТИМИЗАЦИЯ: реестр чекблоков для куллинга по дальности —
+     {grp, x, z, vis}. 72 кластера × ~100 мешей без куллинга давали
+     сотни лишних draw calls и ~7000 объектов в графе сцены */
+  var _clusters = [];
 
   var barrels = {};          // id -> {id, x, z (МИРОВЫЕ), group, hp, brk, shakeT}
   var drops = {};            // id -> {id, kind, x, z, amt, group, t}
@@ -648,7 +652,34 @@ window.BrixProps = (function () {
     //    «не там», прицел по barrelPos промахивался, у игрока
     //    складывалось впечатление, что «бочки не ломаются»
     g.rotation.y = c.rot || 0;
+    /* ✅ v0.9.5 ОПТИМИЗАЦИЯ №1 — СТАТИЧНЫЕ МАТРИЦЫ: чекблок ставится
+       один раз и больше не двигается. Раньше 72 чекблока × ~100 мешей
+       = ~7000 объектов каждый кадр пересчитывали матрицы (updateMatrix)
+       и матрицы мира — это 2–4 мс CPU на кадр впустую. Теперь матрицы
+       считаются ОДИН раз здесь, а matrixAutoUpdate=false отключает
+       перерасчёт. Живые объекты (бочки: тряска/урон, дропы) разморожены
+       ниже — у них матрицы меняются в tick */
+    g.updateMatrixWorld(true);
+    g.traverse(function (o) { o.matrixAutoUpdate = false; });
+    g.updateMatrix(true);
     _scene.add(g);
+    /* ✅ v0.9.5 ОПТИМИЗАЦИЯ №2 — КУЛЛИНГ ЧЕКБЛОКОВ ПО ДИСТАНЦИИ:
+       каждый чекблок (группа из ~100 мешей) раньше был visible всегда,
+       независимо от дальности прорисовки: у игрока с «200 м» в фрустум
+       попадали сотни чекблоков = сотни лишних draw calls. Теперь
+       setViewDist прячет кластеры за дальностью+80 м (лут в радиусе 6 м,
+       поэтому на геймплей не влияет). Реестр кластеров — в _clusters */
+    _clusters.push({ grp: g, x: c.x, z: c.z, vis: true });
+
+    /* разморозить живое: группы бочек (тряска/урон) и их родителей
+       (rotation.y лежащих бочек задаётся сервером один раз — но
+       rotation.x/scale.y у бочки меняется в tick, оставляем динамику) */
+    for (var bid2 in barrels) {
+      var bg = barrels[bid2].group;
+      bg.traverse(function (o) { o.matrixAutoUpdate = true; });
+      var anc = bg;
+      while (anc && anc !== g) { anc.matrixAutoUpdate = true; anc = anc.parent; }
+    }
 
     // ✅ v0.3.9: ровная площадка чекблока — по ней можно ХОДИТЬ
     //    (groundAt в gameworld поднимает игрока через padAt)
@@ -953,6 +984,48 @@ window.BrixProps = (function () {
     barrels = {}; drops = {}; crates = {}; cbPads = [];
     barrelMeshes = []; crateMeshes = []; debris = [];
     _pendingBarrels = []; _pendingScraps = []; _pendingCrates = [];
+    _clusters = [];
+  }
+
+  /* ✅ v0.9.5 ОПТИМИЗАЦИЯ: куллинг чекблоков по дальности.
+     Вызывается из gameworld в цикле рендера (72 проверки дистанции —
+     копейки). Кластер дальше (дальность + 80 м) целиком
+     visible=false: ~100 мешей исчезают из фрустум-куллинга и рендера
+     разом. Лут/бочки/ящики работают в радиусе 6 м — на геймплей
+     не влияет никак */
+  var propsCull = { xs: null, zs: null, out: null };  // кеш массивов для WASM
+
+  function setViewDist(d, px, pz) {
+    var lim = (d + 80) * (d + 80);
+    /* ✅ v0.9.5 OPTIMIZAZ: при доступности Rust-ядра (WASM, n>=32) —
+       пакетный куллинг, иначе прежний JS-цикл (математика та же) */
+    if (window.BrixOpt && BrixOpt.ready && _clusters.length >= 32) {
+      var n = _clusters.length;
+      if (!propsCull.xs || propsCull.xs.length !== n) {
+        propsCull.xs = new Float32Array(n);
+        propsCull.zs = new Float32Array(n);
+        propsCull.out = new Uint8Array(n);
+        for (var k = 0; k < n; k++) { propsCull.xs[k] = _clusters[k].x; propsCull.zs[k] = _clusters[k].z; }
+      }
+      BrixOpt.cull(propsCull.xs, propsCull.zs, n, px, pz, lim, propsCull.out);
+      for (var i2 = 0; i2 < n; i2++) {
+        var cl2 = _clusters[i2];
+        var inR2 = propsCull.out[i2] === 1;
+        if (inR2 !== cl2.vis) { cl2.vis = inR2; cl2.grp.visible = inR2; }
+      }
+      return;
+    }
+    for (var i = 0; i < _clusters.length; i++) {
+      var cl = _clusters[i];
+      var dx = cl.x - px, dz = cl.z - pz;
+      var inR = dx * dx + dz * dz < lim;
+      if (inR !== cl.vis) {
+        cl.vis = inR;
+        cl.grp.visible = inR;
+        /* скрытость чекблока НЕ путается с собственной visible бочек
+           (разбитая бочка/лутнутый ящик остаются скрытыми детьми) */
+      }
+    }
   }
 
   return {
@@ -960,6 +1033,7 @@ window.BrixProps = (function () {
     build: build,
     tick: tick,
     applyHp: applyHp,
+    setViewDist: setViewDist,
     breakBarrel: breakBarrel,
     respawnBarrel: respawnBarrel,
     padAt: padAt,

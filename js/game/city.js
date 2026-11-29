@@ -1428,17 +1428,28 @@ window.BrixCity = (function () {
       BrixGLB.load(rcUrl, function (g) {
         if (!sceneRef) return;                    // город уже убрали
         /* нормализация: база на плинтус (y=.35), высота 1.9 м.
-           Модель Sketchfab: реальный размер ~0.02 (масштаб запечён
-           в матрицах нод) — Box3 учитывает их, k ≈ 112 возвращает
-           машине нормальные габариты */
+           ✅ v0.9.5 НОВАЯ МОДЕЛЬ: «Vertical Cardboard Baler»
+           (промышленный пресс — приёмный бункер, решётка, панель с
+           кнопками, штабель) by Polyfork, CC BY 4.0
+           (https://polyfork.dev/asset/vertical-cardboard-baler-4881e5).
+           902 треугольника, вертексные цвета (загрузчик BrixGLB умеет
+           COLOR_0 — v0.4.24), метал=0, БЕЗ текстур — грузится мгновенно
+           и не страдает «чёрным металлом». Реальный размер 1.58×3×1.05,
+           центр в x/z, minY=0 — никакого Sketchfab-сдвига */
         var bb = new THREE.Box3().setFromObject(g);
         var sz = bb.getSize(new THREE.Vector3());
         var k = 1.9 / Math.max(sz.y, 0.01);
         g.scale.setScalar(k);
-        bb.setFromObject(g);
-        var ctr = bb.getCenter(new THREE.Vector3());
-        g.position.set(rcW[0] - ctr.x, gy + .35 - bb.min.y, rcW[1] - ctr.z);
+        /* Порядок «поворот → замер → позиция» (фикс v0.9.4): сначала
+           поворот группы, потом Box3 уже в мировых осях, потом позиция
+           так, чтобы центр модели точно встал на плинтус (rcW), базой
+           на его верх */
         g.rotation.y = s.rot;                     // лицом как город (подгонка)
+        g.updateMatrixWorld(true);
+        bb.setFromObject(g);
+        var ctr2 = bb.getCenter(new THREE.Vector3());
+        g.position.set(rcW[0] - ctr2.x, gy + .35 - bb.min.y, rcW[1] - ctr2.z);
+        g.updateMatrixWorld(true);
         g.traverse(function (o) {
           if (!o.isMesh) return;
           o.castShadow = true; o.receiveShadow = true;
@@ -1704,60 +1715,145 @@ window.BrixCity = (function () {
     return (window.BrixInventory && BrixInventory.get()) || { slots: [] };
   }
 
+  /* ============================================================
+     ✅ v0.9.4 МАГАЗИН АВТОМАТА — новый UI в стиле макета владельца
+     (RustCraft Vending Shop): левая панель со шапкой, колонки
+     ТОВАР/ЦЕНА/КОЛ-ВО, строки с иконкой+ценой+степпером количества
+     и ЗЕЛЕНОЙ/КРАСНОЙ кнопкой BUY. Только UI — функции ADMIN из
+     макета (добавление/удаление ордеров) в игре НЕТ: ассортимент
+     фиксированный (GOODS), оплата металлоломом из инвентаря.
+     Палитра/шрифты макета: Roboto Condensed (есть в assets/fonts),
+     панели #2b2823, шапки #4a453d, зелёный #7d9b3e, красный #a83226,
+     скрап #d9a441. F / ESC / X — закрыть, клик мимо — закрыть
+     ============================================================ */
+  function shopL(ru, en) {
+    var enLang = window.BrixState && BrixState.data && BrixState.data.lang === 'en';
+    return enLang ? en : ru;
+  }
+
   function ensureShop() {
     if (shopRoot) return shopRoot;
-    /* стили магазина — один раз (в стиле лут-меню BRIX + фосфор CRT) */
+    /* стили магазина — один раз (палитра макета владельца) */
     if (!document.getElementById('vendShopCss')) {
       var st = document.createElement('style');
       st.id = 'vendShopCss';
       st.textContent =
-        '#vendShopGoods{display:flex;flex-direction:column;gap:6px;min-width:420px}' +
-        '.vend-row{display:flex;align-items:center;gap:10px;padding:7px 10px;' +
-        'background:rgba(20,14,9,.75);border:1px solid #3a2e22;border-radius:4px}' +
-        '.vend-row:hover{border-color:#8dff6a;background:rgba(28,22,13,.9)}' +
-        '.vend-ico{width:34px;height:34px;object-fit:contain}' +
-        '.vend-name{flex:1;font:14px "Segoe UI",sans-serif;color:#ece1d1}' +
-        '.vend-price{font:12px Consolas,monospace;color:#e0b341;white-space:nowrap}' +
-        '.vend-buy{cursor:pointer;user-select:none;font:13px Consolas,monospace;color:#9dff7a;' +
-        'border:1px solid #4a7a45;border-radius:3px;padding:4px 12px;white-space:nowrap}' +
-        '.vend-buy:hover{background:#2e5a2a;color:#d8ffc4}';
+        '#vendShop{position:fixed;inset:0;z-index:60;display:flex;align-items:stretch;' +
+        'justify-content:flex-start;background:rgba(8,6,4,.42)}' +
+        '#vendShop.hidden{display:none}' +
+        '#vendShopPanel{display:flex;flex-direction:column;width:474px;max-width:calc(100vw - 24px);' +
+        'margin:26px 0 22px 22px;background:rgba(43,40,35,.96);border:1px solid #1c1915;' +
+        'box-shadow:0 10px 30px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05);' +
+        "font-family:'Roboto Condensed','Arial Narrow',Arial,sans-serif;color:#e9e5db;" +
+        'animation:vendIn .35s both}' +
+        '@keyframes vendIn{from{transform:translateX(-26px);opacity:0}to{transform:none;opacity:1}}' +
+        '#vendShopHead{display:flex;align-items:center;gap:10px;background:linear-gradient(180deg,#514c43,#4a453d);' +
+        'padding:10px 14px;border-bottom:1px solid #26221d}' +
+        '#vendShopTitle{flex:1;font:700 20px/1.1 \'Roboto Condensed\',sans-serif;letter-spacing:1.2px;' +
+        'color:#e9e5db;text-shadow:0 1px 2px rgba(0,0,0,.5);min-width:0;overflow:hidden;' +
+        'text-overflow:ellipsis;white-space:nowrap}' +
+        '#vendShopWallet{display:flex;align-items:center;gap:7px;background:#26221c;border:1px solid #26221d;' +
+        'padding:4px 9px;height:34px;flex:none}' +
+        '#vendShopWallet img{width:22px;height:22px;object-fit:contain}' +
+        '#vendShopScrap{font:700 15px \'Roboto Condensed\',sans-serif;color:#d9a441;min-width:28px;text-align:right}' +
+        '#vendShopSub{padding:7px 14px;font:700 11px \'Roboto Condensed\',sans-serif;letter-spacing:.8px;' +
+        'color:#a89f91;background:rgba(0,0,0,.22);border-bottom:1px solid #26221d;text-transform:uppercase}' +
+        '#vendShopCols{display:grid;grid-template-columns:96px 96px 110px 1fr;padding:6px 12px;' +
+        'background:rgba(0,0,0,.22);border-bottom:1px solid #26221d;font:700 11px \'Roboto Condensed\',sans-serif;' +
+        'letter-spacing:.8px;color:#a89f91}' +
+        '#vendShopGoods{flex:1;overflow-y:auto;overscroll-behavior:contain}' +
+        '#vendShopGoods::-webkit-scrollbar{width:10px}' +
+        '#vendShopGoods::-webkit-scrollbar-track{background:#241f1a;border-left:1px solid #26221d}' +
+        '#vendShopGoods::-webkit-scrollbar-thumb{background:#5a544a;border:2px solid #241f1a}' +
+        '.vend-row{display:grid;grid-template-columns:96px 96px 110px 1fr;align-items:center;' +
+        'padding:9px 12px;border-bottom:1px solid #26221d;background:#3b3731;transition:background .15s}' +
+        '.vend-row:nth-child(even){background:#423d36}' +
+        '.vend-row:hover{background:#4a443c}' +
+        '.vend-icell{position:relative;width:52px;height:52px;display:grid;place-items:center}' +
+        '.vend-icell img{width:44px;height:44px;object-fit:contain;filter:drop-shadow(0 3px 4px rgba(0,0,0,.5));transition:transform .15s}' +
+        '.vend-row:hover .vend-icell img{transform:scale(1.08)}' +
+        '.vend-xn{position:absolute;right:-4px;bottom:-2px;font:700 12px \'Roboto Condensed\',sans-serif;' +
+        'color:#fff;text-shadow:0 1px 2px #000,0 0 4px #000}' +
+        '.vend-price{display:flex;align-items:center;position:relative;width:52px;height:52px}' +
+        '.vend-price img{width:38px;height:38px;object-fit:contain}' +
+        '.vend-stepper{display:flex;align-items:center;gap:3px}' +
+        '.vend-stepper button{width:25px;height:25px;background:linear-gradient(180deg,#635d53,#544e45);' +
+        'border:1px solid #26221d;color:#e9e5db;font:700 15px \'Roboto Condensed\',sans-serif;' +
+        'line-height:1;display:grid;place-items:center;cursor:pointer;transition:.12s;padding:0}' +
+        '.vend-stepper button:hover:not(:disabled){background:#7d9b3e;color:#fff}' +
+        '.vend-stepper button:active:not(:disabled){transform:translateY(1px)}' +
+        '.vend-stepper button:disabled{opacity:.35;cursor:default}' +
+        '.vend-stepper .vend-q{width:36px;height:25px;background:#211d18;border:1px solid #26221d;' +
+        'display:grid;place-items:center;font:700 13px \'Roboto Condensed\',sans-serif}' +
+        '.vend-buy{height:42px;margin-left:6px;cursor:pointer;border:1px solid #7c2118;' +
+        'background:linear-gradient(180deg,#c4483a,#a83226 55%,#7c2118);color:#fff;' +
+        "font:700 12px/1.1 'Roboto Condensed',sans-serif;letter-spacing:.5px;padding:0 10px;" +
+        'text-shadow:0 1px 2px rgba(0,0,0,.55);box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 2px 5px rgba(0,0,0,.4);' +
+        'transition:filter .12s,transform .08s}' +
+        '.vend-buy span{display:block}' +
+        '.vend-buy .sub{font-size:10px;opacity:.85;font-weight:400}' +
+        '.vend-buy:hover{filter:brightness(1.12)}' +
+        '.vend-buy:active{transform:translateY(1px)}' +
+        '.vend-buy.ok{border-color:#5c7a2a;background:linear-gradient(180deg,#96b74e,#7d9b3e 55%,#5c7a2a)}' +
+        '#vendShopHint{padding:8px 14px;font:12px \'Roboto Condensed\',sans-serif;color:#7c7466;' +
+        'border-top:1px solid #26221d;background:rgba(0,0,0,.18)}' +
+        '@media (max-width:700px){#vendShopPanel{margin:14px auto 14px 12px;width:calc(100vw - 24px)}' +
+        '#vendShopCols,.vend-row{grid-template-columns:76px 76px 92px 1fr;padding:8px 8px}' +
+        '.vend-icell{width:44px;height:44px}.vend-icell img{width:36px;height:36px}}';
       document.head.appendChild(st);
     }
     shopRoot = document.createElement('div');
     shopRoot.id = 'vendShop';
-    shopRoot.className = 'crate-overlay hidden';
-    shopRoot.style.zIndex = '60';
+    shopRoot.className = 'hidden';
     shopRoot.innerHTML =
-      '<div class="crate-panel" style="max-width:520px">' +
-      '  <button class="crate-close-btn" id="vendShopClose">X</button>' +
-      '  <div class="crate-title font-h" id="vendShopTitle">АВТОМАТ</div>' +
-      '  <div style="font:12px Consolas,monospace;color:#9dff7a;margin:2px 0 10px">' +
-      '    ОПЛАТА МЕТАЛЛОЛОМОМ · <span id="vendShopScrap">0</span> ЛОМ</div>' +
+      '<div id="vendShopPanel">' +
+      '  <div id="vendShopHead">' +
+      '    <div id="vendShopTitle">АВТОМАТ</div>' +
+      '    <div id="vendShopWallet" title="' + shopL('Металлолом в инвентаре', 'Scrap in inventory') + '">' +
+      '      <img id="vendShopScrapIco" alt="" draggable="false"><span id="vendShopScrap">0</span>' +
+      '    </div>' +
+      '    <button id="vendShopClose" aria-label="X" style="width:30px;height:34px;flex:none;cursor:pointer;' +
+      'border:1px solid #26221d;background:#26221c;color:#a89f91;font:700 15px \'Roboto Condensed\',sans-serif;">X</button>' +
+      '  </div>' +
+      '  <div id="vendShopSub">' + shopL('Оплата металлоломом · наличные — скрап в инвентаре', 'PAYING WITH SCRAP · BALANCE IS YOUR INVENTORY SCRAP') + '</div>' +
+      '  <div id="vendShopCols"><span>' + shopL('ТОВАР', 'FOR SALE') + '</span>' +
+      '    <span>' + shopL('ЦЕНА', 'COST') + '</span>' +
+      '    <span>' + shopL('КОЛ-ВО', 'QTY') + '</span><span></span></div>' +
       '  <div id="vendShopGoods"></div>' +
-      '  <div class="crate-close-hint">F / ESC / X — закрыть · клик по товару — купить</div>' +
+      '  <div id="vendShopHint">' + shopL('F / ESC / X — закрыть · − / + — сколько пачек купить · КУПИТЬ — списать лом',
+        'F / ESC / X — close · − / + — packs to buy · BUY pays scrap') + '</div>' +
       '</div>';
     document.body.appendChild(shopRoot);
     document.getElementById('vendShopClose').onclick = function () { closeShop(); };
     shopRoot.addEventListener('mousedown', function (e) {
       if (e.target === shopRoot) closeShop();
     });
-    shopBuy = function (itemId, n, price) {
+    /* покупка: itemId × n (штук в пачке) × qty (пачек) за price × qty лома */
+    shopBuy = function (itemId, n, price, qty) {
+      qty = qty || 1;
       var I = inv();
       if (!I || !I.countItem) return;
+      var total = price * qty;
       var have = I.countItem('scrap');
-      if (have < price) {
-        if (window.BrixHud) BrixHud.toast('Не хватает металлолома: нужно ' + price + ', есть ' + have, 3);
+      if (have < total) {
+        if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.2, jitter: 0 });
+        if (window.BrixHud) BrixHud.toast(shopL('Не хватает металлолома: нужно ' + total + ', есть ' + have,
+          'Not enough scrap: need ' + total + ', have ' + have), 3);
         return;
       }
-      var fits = I.freeSpaceFor ? I.freeSpaceFor(itemId) : n;
-      if (fits < n) {
-        if (window.BrixHud) BrixHud.toast('Инвентарь полон — освободи место', 3);
+      var want = n * qty;
+      var fits = I.freeSpaceFor ? I.freeSpaceFor(itemId) : want;
+      if (fits < want) {
+        if (window.BrixHud) BrixHud.toast(shopL('Инвентарь полон — освободи место',
+          'Inventory full — free some space'), 3);
         return;
       }
-      I.removeCountByItem('scrap', price);
-      I.addItem(itemId, n);
-      if (window.BrixHud) BrixHud.toast('Куплено: ' + itemName(itemId) +
-        (n > 1 ? ' ×' + n : '') + ' (−' + price + ' лома)', 3);
+      I.removeCountByItem('scrap', total);
+      I.addItem(itemId, want);
+      if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.45, jitter: 0 });
+      if (window.BrixHud) BrixHud.toast(shopL('Куплено: ' + itemName(itemId) +
+        (want > 1 ? ' ×' + want : '') + ' (−' + total + ' лома)',
+        'Bought: ' + itemName(itemId) + (want > 1 ? ' ×' + want : '') + ' (−' + total + ' scrap)'), 3);
       renderShop();
     };
     document.addEventListener('keydown', function (e) {
@@ -1772,27 +1868,63 @@ window.BrixCity = (function () {
     return shopRoot;
   }
 
+  /* количество пачек одного товара (1..5), живёт пока открыт магазин */
+  var shopQty = {};
+  function qtyMax() { return 5; }
+
   function renderShop() {
     if (!shopCur) return;
     var box = document.getElementById('vendShopGoods');
     var scrapEl = document.getElementById('vendShopScrap');
+    var scrapIco = document.getElementById('vendShopScrapIco');
     var I = inv();
     if (scrapEl) scrapEl.textContent = I && I.countItem ? I.countItem('scrap') : 0;
+    if (scrapIco && !scrapIco.src) scrapIco.src = itemIcon('scrap');
     if (!box) return;
     box.innerHTML = '';
     var list = GOODS[shopCur.kind] || [];
     for (var i = 0; i < list.length; i++) {
       (function (g) {
+        var qty = shopQty[g.id] || 1;
+        var total = g.price * qty;
+        var ok = I && I.countItem ? I.countItem('scrap') >= total : false;
         var row = document.createElement('div');
         row.className = 'vend-row';
         row.innerHTML =
-          '<img class="vend-ico" src="' + itemIcon(g.id) + '" alt="" draggable="false">' +
-          '<span class="vend-name">' + itemName(g.id) + (g.n > 1 ? ' ×' + g.n : '') + '</span>' +
-          '<span class="vend-price">' + g.price + ' ЛОМ</span>' +
-          '<span class="vend-buy">КУПИТЬ</span>';
-        row.querySelector('.vend-buy').addEventListener('click', function () {
-          if (shopBuy) shopBuy(g.id, g.n, g.price);
-        });
+          '<div class="vend-icell"><img src="' + itemIcon(g.id) + '" alt="" draggable="false">' +
+            '<span class="vend-xn">x' + g.n + '</span></div>' +
+          '<div class="vend-price"><img src="' + itemIcon('scrap') + '" alt="" draggable="false">' +
+            '<span class="vend-xn">x' + total + '</span></div>' +
+          '<div class="vend-stepper">' +
+            '<button data-act="dec"' + (qty <= 1 ? ' disabled' : '') + '>−</button>' +
+            '<span class="vend-q">' + qty + '</span>' +
+            '<button data-act="inc"' + (qty >= qtyMax() ? ' disabled' : '') + '>+</button>' +
+          '</div>' +
+          '<button class="vend-buy' + (ok ? ' ok' : '') + '" data-act="buy">' +
+            (ok ? '<span>' + shopL('КУПИТЬ', 'BUY') + '</span><span class="sub">' + total + ' ' +
+                shopL('лома', 'scrap') + '</span>'
+                : '<span>' + shopL('НЕ ХВАТАЕТ', 'CAN&#39;T') + '</span><span class="sub">' +
+                shopL('лома', 'AFFORD') + '</span>') +
+          '</button>';
+        var dec = row.querySelector('[data-act="dec"]');
+        var inc = row.querySelector('[data-act="inc"]');
+        var buy = row.querySelector('[data-act="buy"]');
+        if (dec) dec.onclick = function () {
+          if ((shopQty[g.id] || 1) > 1) {
+            shopQty[g.id] = (shopQty[g.id] || 1) - 1;
+            if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.3, jitter: 0 });
+            renderShop();
+          }
+        };
+        if (inc) inc.onclick = function () {
+          if ((shopQty[g.id] || 1) < qtyMax()) {
+            shopQty[g.id] = (shopQty[g.id] || 1) + 1;
+            if (window.BrixSfx) BrixSfx.play('uiClick', { volume: 0.3, jitter: 0 });
+            renderShop();
+          }
+        };
+        if (buy) buy.onclick = function () { shopBuy(g.id, g.n, g.price, shopQty[g.id] || 1); };
+        row.title = itemName(g.id) + (g.n > 1 ? ' ×' + g.n : '');
         box.appendChild(row);
       })(list[i]);
     }
@@ -1833,6 +1965,9 @@ window.BrixCity = (function () {
     openShop: openShop,
     closeShop: closeShop,
     isShopOpen: isShopOpen,
+    /* ✅ v0.9.5: у какого автомата сейчас открыт магазин (для
+       авто-закрытия в gameworld при уходе игрока) */
+    shopTarget: function () { return shopCur; },
     isReady: function () { return inited; },
     list: function () {
       return window.__brixCity ? [window.__brixCity] : [];

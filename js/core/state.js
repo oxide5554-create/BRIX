@@ -51,6 +51,9 @@ window.BrixState = (function () {
     hoursPlayed: 0,
     xp: 0,                 // опыт к следующему уровню
     claimedLevels: [],     // уровни, за которые уже забрана награда
+    /* ✅ v0.9.8 ВЕРСТАК: изученные предметы (id рецептов). Локальный
+       кэш; сервер — авторитет (welcome.wbres / wbresok) */
+    wbres: [],
     lastServerId: null,
     quitOpen: false,
     quitDone: false
@@ -91,6 +94,7 @@ window.BrixState = (function () {
         hoursPlayed: data.hoursPlayed,
         xp: data.xp,
         claimedLevels: data.claimedLevels,
+        wbres: data.wbres,     /* ✅ v0.9.8: изучения верстака */
         lastServerId: data.lastServerId
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(persist));

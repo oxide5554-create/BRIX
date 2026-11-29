@@ -127,7 +127,7 @@ window.BrixItems = {
   },
   /* ✅ v0.4.46 ШПРИЦ (модель пользователя medical_syringe... → syringe.glb):
      МЕДИЦИНА по образцу Rust: ЛКМ — УКОЛ (клип 5.73 с из GLB, руки наши),
-     на момент «продавил поршень» (3.45 с) восстанавливает 46 ХП и
+     на момент «продавил поршень» (3.45 с) восстанавливает 40 ХП и
      расходуется. Стакается по 10 (как С4). Крафт: 20 металлолома +
      10 метал фрагментов; выпадает из ВОЕННЫХ ящиков */
   syringe: {
@@ -138,7 +138,7 @@ window.BrixItems = {
      assets/models/pumpkin.glb, иконка pumpkin.png): ЕДА с тыквенных
      лоз (растут в поле, тыква на лозе — рост/сбор тикает НА СЕРВЕРЕ,
      см. js/game/vines.js + brix-vines.js). В хотбаре ЛКМ — СЪЕСТЬ
-     (как шприц, но БЕЗ анимации поедания): мгновенно +12 ХП,
+     (v0.9.6): +4 ХП, +10 ВОДЫ, +5 ЕДЫ за раз,
      тыква расходуется. Стакается по 10 */
   pumpkin: {
     id: 'pumpkin', name: 'Тыква', nameEn: 'Pumpkin',
@@ -147,7 +147,7 @@ window.BrixItems = {
   /* ✅ v0.8.0 ГРИБ (модель пользователя mushroom.glb →
      assets/models/mushroom.glb, иконка — рендер самой модели
      mushroom.png): растёт в ЛЕСУ (world.js, сбор по F). В хотбаре
-     ЛКМ — СЪЕСТЬ: мгновенно +15 ХП, гриб расходуется (как тыква).
+     ЛКМ — СЪЕСТЬ: +5 ХП и +10 ЕДЫ (v0.9.6), гриб расходуется (как тыква).
      Стакается по 10 */
   mushroom: {
     id: 'mushroom', name: 'Гриб', nameEn: 'Mushroom',
@@ -156,7 +156,7 @@ window.BrixItems = {
   /* ✅ v0.8.0 МУХОМОР (модель пользователя mushroom__simple_tutorial.glb
      → assets/models/mushroom_fly.glb, иконка — рендер самой модели
      mushroom_fly.png): растёт в ЛЕСУ рядом с обычными грибами
-     (world.js, сбор по F). В хотбаре ЛКМ — СЪЕСТЬ: ЯДОВИТ! −15 ХП
+     (world.js, сбор по F). В хотбаре ЛКМ — СЪЕСТЬ: ЯДОВИТ! −5 ХП и +5 ЕДЫ
      (до 5 ХП — не убивает), мухомор расходуется. Стакается по 10 */
   flyAgaric: {
     id: 'flyAgaric', name: 'Мухомор', nameEn: 'Fly Agaric',
@@ -648,11 +648,9 @@ window.BrixInventory = (function () {
       if (isPlan && type === 'hotbar' && index === self.activeSlot) {
         div.classList.add('plan-active');
       }
-      div.title = isPlan
-        ? (BrixState.data.lang === 'en'
-          ? 'Building Plan — drag into the hotbar (slot 1–6) and select it · Z: build menu'
-          : 'План строителя — перетащи в хотбар (слот 1–6) и выбери его · Z: меню стройки')
-        : slotName(slot);   // ✅ v0.4.60: имя с учётом скина слота
+      /* ✅ v0.9.1: подсказку «План строителя — перетащи в хотбар…» убрали
+         по просьбе игрока — тултип у плана такой же, как у остальных */
+      div.title = slotName(slot);   // ✅ v0.4.60: имя с учётом скина слота
     }
     div.innerHTML = inner;
 
@@ -670,17 +668,11 @@ window.BrixInventory = (function () {
         self._dragging = false;
       });
     }
-    // ✅ v0.4.9: КЛИК по плану В РЮКЗАКЕ больше НЕ берёт его в руки —
-    // вместо этого подсказка: план надо перетащить в хотбар и выбрать слот
+    // ✅ v0.4.9: КЛИК по плану В РЮКЗАКЕ больше НЕ берёт его в руки.
+    // ✅ v0.9.1: всплывающую подсказку «перетащи в хотбар…» убрали
+    // по просьбе игрока — клик по плану теперь просто ничего не пишет
     if (isPlan && type === 'inv') {
       div.classList.add('bx-plan');
-      div.addEventListener('click', function () {
-        if (window.BrixHud) {
-          BrixHud.toast(BrixState.data.lang === 'en'
-            ? 'Building Plan: drag it into the hotbar (1–6) and select the slot — then Z builds'
-            : 'План строителя: перетащи в хотбар (1–6) и выбери слот — тогда Z строит', 5);
-        }
-      });
     }
     div.addEventListener('dragover', function (e) { e.preventDefault(); div.classList.add('drag-over'); });
     div.addEventListener('dragleave', function () { div.classList.remove('drag-over'); });
@@ -784,10 +776,9 @@ window.BrixInventory = (function () {
 
   Inventory.prototype._applyLang = function () {
     this.dom.title.textContent = BrixState.t('inv.title');
-    // ✅ v0.4.9: план строителя берётся в руки через ХОТБАР
-    this.dom.sub.textContent = BrixState.data.lang === 'en'
-      ? 'Building Plan — drag it into the hotbar and select the slot · Z — build'
-      : 'План строителя — перетащи в хотбар и выбери слот · Z — стройка';
+    // ✅ v0.9.1: подпись «План строителя — перетащи в хотбар и выбери
+    // слот · Z — стройка» УБРАНА по просьбе игрока — панель без неё
+    this.dom.sub.textContent = '';
     this.dom.hint.textContent = BrixState.t('inv.hint');
     this.dom.closeBtn.textContent = '✕';
   };
@@ -798,6 +789,12 @@ window.BrixInventory = (function () {
   Inventory.prototype.showPickup = function (itemId, count, skin) {
     var item = BrixItems[itemId];
     if (!item || !this.dom) return;
+    /* ✅ v0.9.8: ЗВУК ПОДБОРА ИГРОКА (Bag Pickup.ogg) — скраб, труба,
+       грибы, мухомор, тыква (все источники: бочки, ящики, лозы, земля) */
+    if (window.BrixSfx && (itemId === 'scrap' || itemId === 'pipe' ||
+        itemId === 'mushroom' || itemId === 'flyAgaric' || itemId === 'pumpkin')) {
+      BrixSfx.play('bagPickup', { volume: 0.6 });
+    }
     var icon = item.icon;
     var nm = BrixState.data.lang === 'en' ? (item.nameEn || item.name) : item.name;
     if (skin) {

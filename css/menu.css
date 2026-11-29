@@ -272,7 +272,10 @@
 body.brix-pvp #bxHotbar,
 body.brix-pvp .bx-inv-btn,
 body.brix-pvp .bxc-hint,
-body.brix-pvp .bx-build-hint {
+body.brix-pvp .bx-build-hint,
+/* ✅ v0.9.6: жажда/голод на арене не тикают — полоски скрыты (ХП остаётся) */
+body.brix-pvp #brixWaterWrap,
+body.brix-pvp #brixFoodWrap {
   display: none !important;
 }
 

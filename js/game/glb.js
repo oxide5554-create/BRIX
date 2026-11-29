@@ -25,6 +25,8 @@ window.BrixGLB = (function () {
 
   function readAccessor(json, bin, index) {
     var acc = json.accessors[index];
+    if (!acc) throw new Error('GLB: accessor #' + index + ' не существует (всего: ' +
+      (json.accessors || []).length + ') STACK:' + String(new Error().stack || '').split('\n')[2]);
     var bv = json.bufferViews[acc.bufferView];
     var comp = COMPONENT[acc.componentType];
     var comps = TYPE_SIZE[acc.type];
@@ -454,7 +456,10 @@ window.BrixGLB = (function () {
 
   function readAcc(json, bin, i) {
     var a = json.accessors[i];
+    if (!a) throw new Error('GLB: accessor #' + i + ' не существует (всего: ' +
+      (json.accessors || []).length + ')');   /* ✅ v0.9.8: понятная причина вместо undefined */
     var bv = json.bufferViews[a.bufferView];
+    if (!bv) throw new Error('GLB: у accessor #' + i + ' нет bufferView #' + a.bufferView);
     var T = ACC_COMP[a.componentType];
     var comps = ACC_TS[a.type];
     var start = bin.byteOffset + (bv.byteOffset || 0) + (a.byteOffset || 0);

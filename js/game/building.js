@@ -104,10 +104,20 @@ window.BrixBuilding = (function () {
        живёт на сервере */
     { id: 'fu', name: 'Печка', nameEn: 'Furnace',
       desc: 'Плавит серу (4 с за штуку → плавленая сера) и железо (6 с → метал фрагмент) ЗА ДЕРЕВО. F — меню печки. Ставится как сундук',
-      descEn: 'Smelts sulfur (4 s per ore → molten sulfur) and iron (6 s → metal fragments) using WOOD. F opens it. Places like a chest' }
+      descEn: 'Smelts sulfur (4 s per ore → molten sulfur) and iron (6 s → metal fragments) using WOOD. F opens it. Places like a chest' },
+    /* ✅ v0.9.8 ВЕРСТАК: модель игрока (stylized weapons workshop) — F
+       открывает ДЕРЕВО ТЕХНОЛОГИЙ: кирка/топор/шприц/револьвер/револьвер-
+       карабин/дробовик/томпсон/калаш/С4/все патроны/булава/труба/пружина.
+       Без изучения предмет НЕ скрафтится, даже если есть все ресурсы.
+       Изучения хранятся на сервере по BRIX-ID — переживают выход */
+    { id: 'wb', name: 'Верстак', nameEn: 'Workbench',
+      desc: 'Стол оружейника. F — дерево технологий: изучай оружие и патроны за металлолом. НЕ ИЗУЧЕННЫЙ предмет нельзя скрафтить. Ставится на землю, фундамент и потолок',
+      descEn: 'Gunsmith table. F opens the tech tree: research weapons and ammo for scrap. UNRESEARCHED items cannot be crafted. Places on ground, foundation and ceiling' }
   ];
-  // углы деталей на колесе (экранные, 0° = вправо): 9 сегментов по кругу
-  var PIECE_ANGLES = [0, 40, 80, 120, 160, 200, 240, 280, 320];
+  // углы деталей на колесе (экранные, 0° = вправо): ✅ v0.9.8b 10 сегментов
+  // по 36° (верстак добавлен 10-й деталью — 9 углов давали NaN-позицию:
+  // кнопка улетала в левый-верхний угол и рисовалась иконкой потолка)
+  var PIECE_ANGLES = [0, 36, 72, 108, 144, 180, 216, 252, 288, 324];
   var EDGE_TY = { w: 1, wi: 1, dw: 1, dr: 1 };   // краевые детали (на край фундамента)
 
   function L(ru, en) {
@@ -331,8 +341,9 @@ window.BrixBuilding = (function () {
   var pieceById = new Map();  // id -> entry { rec, group, ... }
   var pieceHp = new Map();    // id -> остаток хп (сервер шлёт 'bhp', соло — localHit)
   var BUILD_MAX_HP = { f: 350, w: 300, wi: 300, dw: 300, c: 300, dr: 300, ch: 25,
-    /* ✅ v0.4.44: лестница 250 хп (просьба игрока), печка — как постройки */
-    ld: 250, fu: 300 };
+    /* ✅ v0.4.44: лестница 250 хп (просьба игрока), печка — как постройки.
+       ✅ v0.9.8: верстак 250 хп (крепкий станок) */
+    ld: 250, fu: 300, wb: 250 };
   /* ✅ v0.4.40 БУЛАВА по постройкам — тот же урон и на сервере
      (server.js BUILD_DMG.mace).
      ✅ v0.4.44: булава теперь ПО-НАСТОЯЩЕМУ ломает постройки (просьба
@@ -1050,6 +1061,7 @@ window.BrixBuilding = (function () {
        свой реестр (не на сетке) */
     if (b.ty === 'ch') return applyChest(b, opts);
     if (b.ty === 'fu') return applyFurnace(b, opts);
+    if (b.ty === 'wb') return applyWorkbench(b, opts);   /* ✅ v0.9.8 */
     var cellKey = key(b.gx, b.gz);
     var canon, ekey;
 
@@ -1283,6 +1295,8 @@ window.BrixBuilding = (function () {
     chestRecs.forEach(function (en) { out.push(en.rec); });
     /* ✅ v0.4.44: печки — тоже (с содержимым и флагом вкл/выкл) */
     furnaceRecs.forEach(function (en) { out.push(en.rec); });
+    /* ✅ v0.9.8: верстаки — тоже */
+    benchRecs.forEach(function (en) { out.push(en.rec); });
     return out;
   }
 
@@ -1436,6 +1450,154 @@ window.BrixBuilding = (function () {
   function furnaceCont(id) {
     var en = furnaceRecs.get(id);
     return en ? en.rec : null;
+  }
+
+  /* ============================================================
+     ✅ v0.9.8 ВЕРСТАК (ty 'wb') — модель игрока (stylized weapons
+     workshop, FBX → GLB со встроенными текстурами). Свободная
+     постройка как сундук/печка: земля / палуба фундамента / потолок
+     (1 и 2 этаж). F по прицелу — ДЕРЕВО ТЕХНОЛОГИЙ (BrixWorkbench).
+     Синхронизация и сохранение — как у сундука (wbplace/bnew/
+     world-objs.json), состояние изучений — на сервере по BRIX-ID
+     ============================================================ */
+  var benchRecs = new Map();
+  /* ✅ v0.9.8: URL модели С ПРОБИВКОЙ КЭША (BrixAsset добавляет ?v=V) —
+     иначе после обновления браузер отдает СТАРЫЙ файл из кэша */
+  var WB_GLB_URL = window.BrixAsset
+    ? window.BrixAsset('assets/models/workbench.glb')
+    : 'assets/models/workbench.glb';
+  var wbTemplate = null;      // THREE.Group — шаблон модели (загрузится один раз)
+  var wbTemplateCbs = [];     // ожидающие обратные вызовы
+  var wbTemplateStarted = false;
+
+  /** загрузить шаблон модели верстака (один раз; далее — clone()) */
+  function wbTemplateGet(cb) {
+    if (wbTemplate) { cb(wbTemplate); return; }
+    wbTemplateCbs.push(cb);
+    if (wbTemplateStarted) return;
+    wbTemplateStarted = true;
+    if (!window.BrixGLB) { cb(null); return; }
+    BrixGLB.load(WB_GLB_URL, function (group, size) {
+      if (group) {
+        /* нормализация на всякий случай: наша конвертация уже ставит
+           низ в y=0 и ширину ~2.2 м — но модель может прийти с офсетом */
+        try {
+          var box = new THREE.Box3().setFromObject(group);
+          var w = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) || 2.2;
+          var s = 2.2 / w;
+          if (Math.abs(s - 1) > 0.12) group.scale.setScalar(s);
+          var box2 = new THREE.Box3().setFromObject(group);
+          group.position.y -= box2.min.y;
+          group.position.x -= (box2.min.x + box2.max.x) / 2;
+          group.position.z -= (box2.min.z + box2.max.z) / 2;
+        } catch (e) { /* нет геометрии — как есть */ }
+        wbTemplate = group;
+      }
+      wbTemplateCbs.forEach(function (c) { c(wbTemplate); });
+      wbTemplateCbs = [];
+    }, function () {   // ошибка загрузки — верстак-«болванка» из боксов
+      wbTemplate = null;
+      wbTemplateCbs.forEach(function (c) { c(null); });
+      wbTemplateCbs = [];
+    });
+  }
+
+  /** запасная модель из боксов (если GLB не загрузился) */
+  function wbFallbackGroup() {
+    var g = new THREE.Group();
+    var wood = new THREE.MeshLambertMaterial({ color: 0x7a5b3a });
+    var dark = new THREE.MeshLambertMaterial({ color: 0x3d3d42 });
+    var top = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.85), wood);
+    top.position.y = 0.92; g.add(top);
+    [[-0.9, -0.32], [0.9, -0.32], [-0.9, 0.32], [0.9, 0.32]].forEach(function (o) {
+      var leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.86, 0.14), dark);
+      leg.position.set(o[0], 0.43, o[1]); g.add(leg);
+    });
+    var vice = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.34, 0.22), dark);
+    vice.position.set(0.62, 1.15, 0); g.add(vice);
+    return g;
+  }
+
+  /** собрать группу верстака из шаблона (clone — текстуры общие) */
+  function buildWorkbenchGroup(b, cb) {
+    wbTemplateGet(function (tpl) {
+      var g = tpl ? tpl.clone() : wbFallbackGroup();
+      g.position.set(b.x, b.y || 0, b.z);
+      g.rotation.y = b.rot || 0;
+      cb(g);
+    });
+  }
+
+  function applyWorkbench(b, opts) {
+    opts = opts || {};
+    if (!_scene) return null;
+    var dup = null;
+    benchRecs.forEach(function (en) {
+      if (String(en.rec.id).charAt(0) !== 'L') return;
+      var dx = en.rec.x - b.x, dz = en.rec.z - b.z;
+      if (dx * dx + dz * dz < 0.02) dup = en;
+    });
+    if (dup) {
+      _scene.remove(dup.group);
+      benchRecs.delete(dup.rec.id);
+      b._silentReid = true;
+    }
+    var ex = benchRecs.get(b.id);
+    if (ex) {
+      /* эхо/снимок: обновляем живую запись */
+      ex.rec.x = b.x; ex.rec.z = b.z; ex.rec.y = b.y;
+      if (b.rot !== undefined) ex.rec.rot = b.rot;
+      if (b.by !== undefined) ex.rec.by = b.by;
+      if (b.own !== undefined) ex.rec.own = b.own;
+      ex.group.position.set(ex.rec.x, ex.rec.y, ex.rec.z);
+      ex.group.rotation.y = ex.rec.rot || 0;
+      return ex.rec;
+    }
+    var en = { rec: b, group: null };
+    benchRecs.set(b.id, en);
+    buildWorkbenchGroup(b, function (g) {
+      en.group = g;
+      if (!benchRecs.get(b.id)) return;   // запись снесли, пока грузилась модель
+      _scene.add(g);
+      g.traverse(function (o) {
+        if (o.isMesh && !o.userData.bid) o.userData.bid = b.id;
+      });
+      hitGroups.push(g);
+      pieceById.set(b.id, en);
+      if (pieceHp.get(b.id) === undefined) {
+        pieceHp.set(b.id, (b.hp !== undefined ? b.hp : buildMaxHp('wb')));
+      }
+      if (!opts.silent && !b._silentReid && window.BrixSfx) {
+        BrixSfx.play('build' + (1 + Math.floor(Math.random() * 3)),
+          { volume: 0.55, jitter: 0.03 });
+      }
+      saveLocal();
+    });
+    return b;
+  }
+
+  /** F наведён на верстак — вернуть его id (или null). Луч по всем
+      постройкам+рельефу: сквозь стену открыть нельзя (как у сундука) */
+  function workbenchAim() {
+    if (!inited || !_intRay || !_camera || !center2) return null;
+    if (pad.open || vault || menu.open || uiBlocked()) return null;
+    if (!window.BrixGame || BrixGame.state.phase !== 'playing') return null;
+    if (!benchRecs.size) return null;
+    _intRay.setFromCamera(center2, _camera);
+    _intRay.far = 3.2;
+    var targets = [];
+    benchRecs.forEach(function (en) { if (en.group) targets.push(en.group); });
+    if (!targets.length) return null;
+    var solids = rayTargets.slice();
+    if (_terrainMesh) solids.push(_terrainMesh);
+    targets = targets.concat(solids);
+    var hits = _intRay.intersectObjects(targets, true);
+    if (!hits.length) return null;
+    var o = hits[0].object;
+    while (o && !(o.userData && o.userData.bid && benchRecs.has(o.userData.bid))) {
+      o = o.parent;
+    }
+    return o ? o.userData.bid : null;
   }
 
   /* ✅ v0.4.44 ЗОНА ЛЕСТНИЦЫ под игроком: если (x, z) в клетке с лестницей,
@@ -1763,6 +1925,8 @@ window.BrixBuilding = (function () {
         ceilmax: L('Один потолок держит максимум 2 потолка без стены — поставь стену',
           'One ceiling holds at most 2 wall-less ceilings — place a wall'),
         nodw: L('Дверь ставится в дверной проём', 'A door needs a doorway'),
+        zone: L('На локации строить нельзя — это общая территория',
+          'No building on locations — shared territory'),
         spam: L('Слишком быстро', 'Too fast') }[msg.why] ||
         L('Сервер не дал построить', 'Server denied the build');
       BrixHud.toast(why);
@@ -1910,6 +2074,17 @@ window.BrixBuilding = (function () {
       fmg.position.y = 0.02;
       g.add(fmg);
       g.userData.m = fmg;
+    } else if (kind === 'wb') {
+      // ✅ v0.9.8 призрак верстака: силуэт стола (боксы) — простая
+      // читаемая зона установки. Модель грузится асинхронно, призрак
+      // из боксов не ждёт её и всегда виден сразу
+      var wbTop = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.85), null);
+      wbTop.position.y = 0.92; g.add(wbTop);
+      var wbLeg = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.86, 0.7), null);
+      wbLeg.position.y = 0.43; g.add(wbLeg);
+      var wbVice = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.34, 0.22), null);
+      wbVice.position.set(0.62, 1.15, 0); g.add(wbVice);
+      g.userData.m = wbTop;
     } else {
       var c = new THREE.Mesh(_geo.ceil, null); c.position.y = CEIL_T / 2; g.add(c); g.userData.m = c;
     }
@@ -1931,6 +2106,13 @@ window.BrixBuilding = (function () {
     var gx = Math.round(P.x / CELL), gz = Math.round(P.z / CELL);
     var cell = cellRecs.get(key(gx, gz));
     if (cell && cell.f) return { valid: false, why: 'busy', gx: gx, gz: gz };
+    /* ✅ v0.9.4 ЗАПРЕТ СТРОИТЕЛЬСТВА НА ЛОКАЦИЯХ (просьба владельца:
+       на «МИРНОМ» и в амбарах фундаменты/сундуки/печки ставить нельзя).
+       Центр клетки — как её рисует мир (gx*CELL, gz*CELL) */
+    if (inNoBuildZone(gx * CELL, gz * CELL)) {
+      zoneHint();
+      return { valid: false, why: 'zone', gx: gx, gz: gz };
+    }
     // ✅ МАГНИТ: у соседа (4 стороны) есть фундамент → берём ЕГО высоту
     var snap = null;
     var nb = [[0, -1], [0, 1], [-1, 0], [1, 0]];
@@ -2273,6 +2455,31 @@ window.BrixBuilding = (function () {
      его верх (2 этаж). Высоту берём из записи клетки, поворот —
      лицом к игроку. В воде и рядом с другим сундуком — нельзя
      ============================================================ */
+  /* ============================================================
+     ✅ v0.9.4 ЗАПРЕТ СТРОИТЕЛЬСТВА НА ЛОКАЦИЯХ
+     Город «МИРНЫЙ» и амбары — общие территории (просьба владельца:
+     «на локациях МОЖНО ставить фундамент, сундуки и т.д.» — это баг,
+     теперь нельзя). Зоны берём у тех же модулей, что и генератор
+     мира (BrixCity.blocks / BrixBarn.blocks) — клиент и сервер
+     считают их одинаково по сиду карты. На арене (PVP) своего
+     строительства нет вообще (меню крафта/плана недоступно)
+     ============================================================ */
+  function inNoBuildZone(x, z) {
+    if (window.BrixCity && BrixCity.blocks && BrixCity.blocks(x, z, 2)) return true;
+    if (window.BrixBarn && BrixBarn.blocks && BrixBarn.blocks(x, z, 2)) return true;
+    return false;
+  }
+  var lastZoneHint = 0;
+  function zoneHint() {
+    var now = performance.now();
+    if (now - lastZoneHint < 2500) return;
+    lastZoneHint = now;
+    if (window.BrixHud) {
+      BrixHud.toast(L('На локации строить нельзя — это общая территория',
+        'No building on locations — shared territory'), 3);
+    }
+  }
+
   function planChest(P, hit) {
     var wn = (hit && hit.face && hit.object)
       ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld)
@@ -2298,6 +2505,10 @@ window.BrixBuilding = (function () {
       } else onDeck = false;
     }
     var valid = true;
+    var planZone = false;
+    /* ✅ v0.9.4: на локациях (город «МИРНЫЙ», амбары) сундуки/печки
+       ставить нельзя — та же зона, что у фундаментов */
+    if (inNoBuildZone(x, z)) { valid = false; planZone = true; zoneHint(); }
     if (y < WATER_LEVEL + 0.1) valid = false;         // не в воде
     chestRecs.forEach(function (en) {
       var dx = en.rec.x - x, dz = en.rec.z - z;
@@ -2305,7 +2516,9 @@ window.BrixBuilding = (function () {
     });
     var rot = 0;
     if (_camera) rot = Math.atan2(_camera.position.x - x, _camera.position.z - z);
-    return { ty: 'ch', x: x, z: z, y: y, rot: rot, valid: valid };
+    var plan = { ty: 'ch', x: x, z: z, y: y, rot: rot, valid: valid };
+    if (planZone) plan.why = 'zone';
+    return plan;
   }
 
   /* ✅ v0.4.44 ПЕЧКА — та же свободная установка, что у сундука:
@@ -2318,6 +2531,20 @@ window.BrixBuilding = (function () {
       if (dx * dx + dz * dz < 1.44) plan.valid = false;   // рядом другая печка
     });
     plan.ty = 'fu';
+    return plan;
+  }
+
+  /* ✅ v0.9.8 ВЕРСТАК — та же свободная установка, что у сундука:
+     земля / палуба фундамента / потолок (1 и 2 этаж). Верстак крупный —
+     не ставим вплотную к другим верстакам (2 м) */
+  function planWorkbench(P, hit) {
+    var plan = planChest(P, hit);
+    if (!plan) return null;
+    benchRecs.forEach(function (en) {
+      var dx = en.rec.x - plan.x, dz = en.rec.z - plan.z;
+      if (dx * dx + dz * dz < 4.0) plan.valid = false;    // рядом другой верстак
+    });
+    plan.ty = 'wb';
     return plan;
   }
 
@@ -2370,6 +2597,7 @@ window.BrixBuilding = (function () {
     else if (current === 'ch') plan = planChest(P, hits[0]);   // ✅ v0.4.22
     else if (current === 'ld') plan = planLadder(P, hits[0]);   // ✅ v0.4.44
     else if (current === 'fu') plan = planFurnace(P, hits[0]);  // ✅ v0.4.44
+    else if (current === 'wb') plan = planWorkbench(P, hits[0]); // ✅ v0.9.8
     else plan = planOnEdge(P, hits[0], current);   // 'w' | 'wi' | 'dw'
     if (!plan) { ghost.group.visible = false; ghost.shown = false; return; }
     /* ✅ v0.4.12: точку прицела едет НА СЕРВЕР (px/pz) — сервер сам
@@ -2378,8 +2606,9 @@ window.BrixBuilding = (function () {
     plan.px = P.x; plan.pz = P.z;
     ghost.plan = plan;
     ghost.valid = !!plan.valid;
-    if (current === 'ch' || current === 'fu') {
-      // ✅ v0.4.22 сундук / ✅ v0.4.44 печка: свободные координаты + поворот к игроку
+    if (current === 'ch' || current === 'fu' || current === 'wb') {
+      // ✅ v0.4.22 сундук / ✅ v0.4.44 печка / ✅ v0.9.8 верстак:
+      // свободные координаты + поворот к игроку
       ghost.group.position.set(plan.x, plan.y, plan.z);
       ghost.group.rotation.y = plan.rot || 0;
     } else if (current === 'ld') {
@@ -2461,6 +2690,35 @@ window.BrixBuilding = (function () {
       } else {
         if (window.BrixNet) {
           BrixNet.send({ t: 'bnew', pid: (BrixNet.id || 'tab') + ':p', b: fuRec });
+        }
+        saveLocal();
+      }
+      return;
+    }
+    /* ============================================================
+       ✅ v0.9.8 ВЕРСТАК — свободная постройка как сундук/печка: свой
+       канал сервера (wbplace), изучения живут на сервере по BRIX-ID
+       ============================================================ */
+    if (plan.ty === 'wb') {
+      var wbRec = { id: 'L' + (++localSeq), ty: 'wb', x: plan.x, z: plan.z,
+        y: plan.y, rot: plan.rot, by: myName, at: Date.now(),
+        _ep: serverEp };
+      applyWorkbench(wbRec);                 // у себя — СРАЗУ (оптимистично)
+      pendingPlace[tid] = { rec: wbRec, old: null, plan: plan };
+      if (window.BrixNet && BrixNet.mode === 'server') {
+        if (BrixNet.sendWbPlace) {
+          BrixNet.sendWbPlace(plan.x, plan.z, plan.y, plan.rot, tid);
+          chestPlaceFallbackTimer(tid);
+          saveLocalTry();
+        } else {
+          removeRecord(wbRec);
+          if (window.BrixHud) BrixHud.toast(L(
+            'Верстак пока НЕ поставлен: старый server.js — замени server.js из архива и перезапусти сервер',
+            'Workbench needs the updated server.js'), 9);
+        }
+      } else {
+        if (window.BrixNet) {
+          BrixNet.send({ t: 'bnew', pid: (BrixNet.id || 'tab') + ':p', b: wbRec });
         }
         saveLocal();
       }
@@ -3078,7 +3336,10 @@ window.BrixBuilding = (function () {
   var PIECE_HP_NAME = {
     f: ['ФУНДАМЕНТ', 'FOUNDATION'], w: ['СТЕНА', 'WALL'],
     wi: ['ОКНО', 'WINDOW'], dw: ['ДВЕРНОЙ ПРОЁМ', 'DOORWAY'],
-    dr: ['ДВЕРЬ', 'DOOR'], c: ['ПОТОЛОК', 'CEILING'], ch: ['СУНДУК', 'CHEST']
+    dr: ['ДВЕРЬ', 'DOOR'], c: ['ПОТОЛОК', 'CEILING'], ch: ['СУНДУК', 'CHEST'],
+    /* ✅ v0.9.8 */
+    fu: ['ПЕЧКА', 'FURNACE'], ld: ['ЛЕСТНИЦА', 'LADDER'],
+    wb: ['ВЕРСТАК', 'WORKBENCH']
   };
   function ensureHpBar() {
     if (hpBar.el && hpBar.el.parentElement === uiHost()) return hpBar.el;
@@ -3262,6 +3523,15 @@ window.BrixBuilding = (function () {
         '<path d="M14.5 4.5L19 7v10l-4.5 2.5" ' + stroke + '/>' +
         '<circle cx="12" cy="12.5" r="0.9" fill="#e8e4da"/></svg>';
     }
+    if (kind === 'wb') {
+      // ✅ v0.9.8b верстак: стол с тисками и напильником (свой значок —
+      // раньше падал в фолбэк «плита потолка» и выглядел вторым потолком)
+      return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24">' +
+        '<path d="M3 11.5h18v3.5H3z" ' + stroke + '/>' +
+        '<path d="M6 15v5M18 15v5M6 17.5h12" ' + stroke + '/>' +
+        '<path d="M8.5 11.5V8.5h4.5v3" ' + stroke + '/>' +
+        '<path d="M16 8.5l3.5-3.5" ' + stroke + '/></svg>';
+    }
     // потолок: плита
     return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24">' +
       '<path d="M12 6.5l8.5 4.2L12 15 3.5 10.7 12 6.5z" ' + stroke + '/>' +
@@ -3285,7 +3555,7 @@ window.BrixBuilding = (function () {
       var a = PIECE_ANGLES[i] * Math.PI / 180;
       var px = 160 + Math.cos(a) * R, py = 160 + Math.sin(a) * R;
       html += '<div class="bwm-seg" data-i="' + i + '" style="position:absolute;left:' + px + 'px;top:' + py + 'px;' +
-        'transform:translate(-50%,-50%);width:74px;height:74px;border-radius:50%;' +
+        'transform:translate(-50%,-50%);width:70px;height:70px;border-radius:50%;' +
         'background:rgba(30,29,26,0.88);border:1px solid rgba(255,255,255,0.14);' +
         'display:flex;align-items:center;justify-content:center;' +
         'transition:transform .12s ease,border-color .12s ease,background .12s ease;">' +
@@ -3382,11 +3652,11 @@ window.BrixBuilding = (function () {
     if (len < 22) { menu.hover = -1; paintMenuSelection(); return; }
     var a = Math.atan2(menu.accY, menu.accX) * 180 / Math.PI;   // экранные: y вниз
     var best = -1, bestD = 1e9;
-    for (var i = 0; i < PIECE_ANGLES.length; i++) {
+    for (var i = 0; i < PIECES.length; i++) {
       var d = Math.abs(((a - PIECE_ANGLES[i]) % 360 + 540) % 360 - 180);
       if (d < bestD) { bestD = d; best = i; }
     }
-    menu.hover = bestD < 34 ? best : -1;   // 6 сегментов: окно выбора уже
+    menu.hover = bestD < 34 ? best : -1;   // 10 сегментов по 36°
     paintMenuSelection();
   }
 
@@ -3627,6 +3897,7 @@ window.BrixBuilding = (function () {
     interact: interact,                 // F — дверь/замок (gameworld вызывает первой)
     /* ✅ v0.4.22: сундук-хранилище */
     chestAim: chestAim,                 // F наведён на сундук — вернуть его id (или null)
+    workbenchAim: workbenchAim,         // ✅ v0.9.8: F наведён на верстак
     chestCont: chestCont,               // содержимое сундука ({item: count}) или null
     setChestCont: setChestCont,         // обновить содержимое (сервер главнее)
     chestLid: chestLid,                 // крышка: 1 открыть, 0 закрыть (анимация в tick)

@@ -64,26 +64,18 @@
 .hud { position: absolute; inset: 0; z-index: 62; pointer-events: none; transition: opacity .2s; }
 .hud.dimmed { opacity: .35; }
 .hud .cross-wrap { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
-.hud-server {
-  position: absolute; left: 16px; top: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(4px);
-  padding: 8px 12px;
-}
-.hud-server .name { font-family: 'Oswald', sans-serif; font-size: 11px; letter-spacing: .2em; color: var(--rust-bright); }
-.hud-server .info { margin-top: 2px; font-size: 11px; color: var(--dim); }
+/* ✅ v0.9.1: серверный блок (.hud-server) УДАЛЁН с экрана — стили убраны */
 .hud-stats {
-  position: absolute; right: 16px; top: 16px;
+  position: absolute; right: 14px; bottom: 10px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(4px);
-  padding: 8px 12px;
+  padding: 5px 10px;
   text-align: right;
   font-family: 'Oswald', sans-serif;
-  font-size: 11px; letter-spacing: .15em; color: var(--dim);
+  font-size: 13px; letter-spacing: .15em; color: #6fbf3f;
 }
-.hud-stats .v { color: var(--bone); }
+.hud-stats .v { color: #7ccc49; }
 .hud-hint {
   position: absolute; bottom: 86px; left: 50%;
   transform: translateX(-50%);

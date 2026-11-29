@@ -339,12 +339,18 @@
     var srv = (window.BrixData && BrixData.serverById(BrixGame.state.serverId)) ||
               BrixData.ADMIN_SERVER;
     var t = function (k) { return BrixState.t(k); };
-    document.getElementById('hudServerName').textContent = srv.name;
-    document.getElementById('hudServerInfo').textContent =
+    /* ✅ v0.9.1: серверные строки HUD удалены из index.html —
+       все записи в элементы теперь через null-guard (элементов нет) */
+    var hudSrvName = document.getElementById('hudServerName');
+    if (hudSrvName) hudSrvName.textContent = srv.name;
+    var hudSrvInfo = document.getElementById('hudServerInfo');
+    if (hudSrvInfo) hudSrvInfo.textContent =
       t('hud.server') + ': ' + srv.map + ' · ' + srv.ping + ' ms · ' + srv.players + '/' + srv.max;
     document.getElementById('hudHint').textContent = t('hud.hint');
-    document.getElementById('hudFpsCap').textContent = t('hud.fps') + ': ';
-    document.getElementById('hudPosCap').textContent = t('hud.pos') + ': ';
+    var hudFpsCap = document.getElementById('hudFpsCap');
+    if (hudFpsCap) hudFpsCap.textContent = t('hud.fps') + ': ';
+    var hudPosCap = document.getElementById('hudPosCap');
+    if (hudPosCap) hudPosCap.textContent = t('hud.pos') + ': ';
     /* ✅ v0.4.51: подпись игровых часов (HH:MM · фаза · погода) */
     var timeCap = document.getElementById('hudTimeCap');
     if (timeCap) timeCap.textContent = t('hud.time') + ': ';

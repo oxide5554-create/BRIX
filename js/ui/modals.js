@@ -127,7 +127,9 @@ window.BrixModals = (function () {
           '<div class="avatar-round">' + S.settings.nick.slice(0, 1).toUpperCase() + '</div>' +
           '<div>' +
             '<h3 class="font-h">' + BrixState.t('profile.title') + '</h3>' +
-            '<div class="sub">' + BrixState.t('common.beta') + ' · BRIX v0.3.5</div>' +
+            /* ✅ v0.9.1: «БЕТА · BRIX v0.3.5» → просто «БЕТА» — старая
+               версия в профиле больше не показывается (просьба игрока) */
+            '<div class="sub">' + BrixState.t('common.beta') + '</div>' +
           '</div>' +
         '</div>' +
         '<div class="profile-rows">' +

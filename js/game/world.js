@@ -475,7 +475,7 @@ window.BrixWorld = (function () {
        ломается КАК ДЕРЕВЬЯ (древесина, падение, синхронизация);
      · fern.glb — папоротник (paporotnik) — подлесок леса, декорация;
      · mushroom.glb + mushroom_fly.glb — грибы (обычный + мухомор),
-       сбор по F: обычный +15 ХП, мухомор ЯДОВИТ (−15 ХП) */
+       сбор по F: обычный +5 ХП +10 еды, мухомор ЯДОВИТ (−5 ХП, +5 еды) */
   var TREE2_MODEL_URL = 'assets/models/tree_lowpoly.glb';
   var PALM_MODEL_URL = 'assets/models/palm.glb';
   var FERN_MODEL_URL = 'assets/models/fern.glb';
@@ -1376,7 +1376,7 @@ window.BrixWorld = (function () {
     }
 
     /* ---- 4c. ✅ v0.8.0 ГРИБЫ (модели пользователя): обычный гриб
-       (+15 ХП при поедании) и МУХОМОР (ЯДОВИТ, −15 ХП). Растут в лесу,
+       (+5 ХП, +10 еды при поедании) и МУХОМОР (ЯДОВИТ, −5 ХП, +5 еды). В лесу,
        сбор по F (mushAim/mushPick — F-цепочка в gameworld.js). Сорванный
        гриб вырастает обратно через 5 МИНУТ.
        ✅ v0.9.1 СИНХРОНИЗАЦИЯ: сорвал игрок → сервер ('mushTake' →
@@ -1531,24 +1531,77 @@ window.BrixWorld = (function () {
       lodGroups.push({ insts: insts, items: items });
     }
 
+    /* ✅ v0.9.5 OPTIMIZAZ: кеш плоских массивов для WASM-скана
+       (optimization.rs → assets/wasm/brixopt.wasm). Координаты записей
+       статичны — строим один раз; hidden держим синхронно с it.hidden */
+    function lodCache(G, n) {
+      if (G._lodN !== n || !G._lodXs) {
+        G._lodN = n;
+        G._lodXs = new Float32Array(n);
+        G._lodZs = new Float32Array(n);
+        G._lodHid = new Uint8Array(n);
+        G._lodSkp = new Uint8Array(n);
+        G._lodOut = new Uint8Array(n);
+        for (var ci = 0; ci < n; ci++) {
+          G._lodXs[ci] = G.items[ci].x;
+          G._lodZs[ci] = G.items[ci].z;
+        }
+      }
+      return G;
+    }
+
     function lodUpdate(px, pz) {
       var far2 = (lodViewDist + LOD_HYST) * (lodViewDist + LOD_HYST);
       var near2 = lodViewDist * lodViewDist;
+      /* ✅ v0.9.5 OPTIMIZAZ: если Rust-ядро доступно (ABI совпадает) и
+         группа достаточно большая — скан дистанций уходит в WASM
+         (плоский цикл по типизированным массивам, без обратных вызовов).
+         Мелкие группы и отсутствие .wasm — прежний JS-цикл 1:1 */
+      var opt = (window.BrixOpt && BrixOpt.ready &&
+                 BrixOpt.abi && BrixOpt.abi() === 0x00090500) ? BrixOpt : null;
       for (var g = 0; g < lodGroups.length; g++) {
         var G = lodGroups[g], items = G.items;
+        var n = items.length;
         var dirty = false;
-        for (var i = 0; i < items.length; i++) {
-          var it = items[i];
-          if (it.skip && it.skip(it.rec)) continue;
-          var dx = it.x - px, dz = it.z - pz, dd = dx * dx + dz * dz;
-          if (!it.hidden && dd > far2) {
-            it.hidden = true;
-            for (var m = 0; m < G.insts.length; m++) G.insts[m].setMatrixAt(it.gi, it.hm);
+        if (opt && n >= 32) {
+          var C = lodCache(G, n);
+          var skp = C._lodSkp;
+          var hasSkip = false;
+          for (var si = 0; si < n; si++) {
+            var sit = items[si];
+            skp[si] = (sit.skip && sit.skip(sit.rec)) ? 1 : 0;
+            if (skp[si]) hasSkip = true;
+          }
+          opt.scan(C._lodXs, C._lodZs, C._lodHid,
+            hasSkip ? skp : null, n, px, pz, far2, near2, C._lodOut);
+          var out = C._lodOut;
+          for (var oi = 0; oi < n; oi++) {
+            var f = out[oi];
+            if (!f) continue;
+            var oit = items[oi];
+            if (f === 1) {
+              oit.hidden = true; C._lodHid[oi] = 1;
+              for (var m = 0; m < G.insts.length; m++) G.insts[m].setMatrixAt(oit.gi, oit.hm);
+            } else {
+              oit.hidden = false; C._lodHid[oi] = 0;
+              for (var m2 = 0; m2 < G.insts.length; m2++) G.insts[m2].setMatrixAt(oit.gi, oit.m0);
+            }
             dirty = true;
-          } else if (it.hidden && dd < near2) {
-            it.hidden = false;
-            for (var m2 = 0; m2 < G.insts.length; m2++) G.insts[m2].setMatrixAt(it.gi, it.m0);
-            dirty = true;
+          }
+        } else {
+          for (var i = 0; i < n; i++) {
+            var it = items[i];
+            if (it.skip && it.skip(it.rec)) continue;
+            var dx = it.x - px, dz = it.z - pz, dd = dx * dx + dz * dz;
+            if (!it.hidden && dd > far2) {
+              it.hidden = true;
+              for (var m = 0; m < G.insts.length; m++) G.insts[m].setMatrixAt(it.gi, it.hm);
+              dirty = true;
+            } else if (it.hidden && dd < near2) {
+              it.hidden = false;
+              for (var m2 = 0; m2 < G.insts.length; m2++) G.insts[m2].setMatrixAt(it.gi, it.m0);
+              dirty = true;
+            }
           }
         }
         if (dirty) {

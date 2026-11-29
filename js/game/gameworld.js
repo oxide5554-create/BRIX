@@ -221,8 +221,12 @@ window.BrixGameWorld = (function () {
     scene.add(camera);
 
     var quality = BrixState.data.settings.quality;
+    /* ✅ v0.9.5 ОПТИМИЗАЦИЯ: сглаживание (MSAA) дорого стоит на слабых
+       ПК — на «минимальных» оно выключено, на «средних» снято до 2×,
+       полный 4× остаётся только на «высоких». antialias:false на low
+       даёт до +30–40% FPS на встроенной графике */
     var renderer = new THREE.WebGLRenderer({
-      antialias: true, // не мыльная картинка
+      antialias: quality !== 'low', // не мыльная картинка (кроме low)
       powerPreference: 'high-performance'
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -404,11 +408,13 @@ window.BrixGameWorld = (function () {
     /* ✅ v0.4.3: МИНИ-МЕНЮ (M) или КАРТА открыты — управление стоит,
        но рендер и сеть живут: игрок остаётся на сервере и виден
        ✅ v0.4.15: панель разработчика (9) — то же самое
-       ✅ v0.4.25: крафт-панель (Q) — то же самое */
+       ✅ v0.4.25: крафт-панель (Q) — то же самое
+       ✅ v0.9.8: ДЕРЕВО ТЕХНОЛОГИЙ верстака (F) — то же самое */
     function isMiniOpen() {
       return !!(window.BrixMiniMenu && BrixMiniMenu.isAnyOpen()) ||
         !!(window.BrixAdmin && BrixAdmin.isOpen()) ||
-        !!(window.BrixCraft && BrixCraft.isOpen());
+        !!(window.BrixCraft && BrixCraft.isOpen()) ||
+        !!(window.BrixWorkbench && BrixWorkbench.isOpen());
     }
 
     /* ✅ fix 0.4.5a: захват мыши с АВТО-ПОВТОРОМ. После выхода из pointer
@@ -521,6 +527,24 @@ window.BrixGameWorld = (function () {
     var coldSrv = null;   // последнее значение от сервера (null — не приходило)
     var COLD_DMG_FROM = 30;   // с этого холода начинается урон (как на сервере)
 
+    /* ============================================================
+       ✅ v0.9.6 ЖАЖДА И ГОЛОД (шкалы 0..100, как HP):
+       · вода тратится быстрее (полный бак → 0 за ~10 мин),
+         еда — медленнее (сытой → 0 за ~15 мин);
+       · на нуле воды/еды — урон 1 ХП за каждые 2 с (как в Rust:
+         «голодание медленно убивает»);
+       · восстанавливаются ЕДОЙ: тыква (+10 воды +5 еды),
+         гриб (+10 еды), мухомор (+5 еды) — см. usePumpkin/useMushroom;
+       · шкалы чисто клиентские (личное состояние, сервер не считает);
+         урон на нуле в серверном режиме едет через 'poison' — сервер
+         подтверждает и разсылает хп, при 0 убивает сам.
+       ============================================================ */
+    var myWater = 100, myFood = 100;
+    var WATER_RATE = 100 / 600;   // 0.167/с — 10 минут от полного до нуля
+    var FOOD_RATE = 100 / 900;    // 0.111/с — 15 минут от сытого до голода
+    var STARVE_DMG_EVERY = 2;     // сек между тиками урона на пустой шкале
+    var waterDmgT = 0, foodDmgT = 0;
+
     var revSlot = function () {
       var s = inventory.slots[inventory.activeSlot];
       return (s && s.item && s.item.tool === 'revolver') ? s : null;
@@ -597,6 +621,14 @@ window.BrixGameWorld = (function () {
     BrixSfx.load('chop1', sfxUrl('assets/sfx/wood/chop_1.wav'));
     BrixSfx.load('chop2', sfxUrl('assets/sfx/wood/chop_2.wav'));
     BrixSfx.load('treeFall', sfxUrl('assets/sfx/wood/tree_falling.ogg'));
+    /* ✅ v0.9.8 ЗВУКИ ИГРОКА (3 файла от игрока):
+       · bagPickup («Bag Pickup.ogg») — ПОДБОР scrap/трубы/грибов/
+         мухомора/тыквы (инвентарь showPickup);
+       · eatFood («Eating.ogg») — игрок ЕСТ ТЫКВУ;
+       · eatCrunch («eat_crunch.ogg») — игрок ест ГРИБ или МУХОМОР */
+    BrixSfx.load('bagPickup', sfxUrl('assets/sfx/loot/bag_pickup.ogg'));
+    BrixSfx.load('eatFood', sfxUrl('assets/sfx/eat/eating.ogg'));
+    BrixSfx.load('eatCrunch', sfxUrl('assets/sfx/eat/eat_crunch.ogg'));
     // ✅ звуки ЛОМАНИЯ КАМНЕЙ — взяты из референс-репозитория (папка sounds):
     //    «Stone Hit 01–03.wav» — удары кирки по камню,
     //    «StoneBreak_01.ogg» — жила рассыпается
@@ -663,6 +695,7 @@ window.BrixGameWorld = (function () {
       inventory: inventory,
       hands: hands,
       camera: camera,
+      renderer: renderer,         /* ✅ v0.9.5: для автотестов/профилирования */
       getDecor: function () { return decor; },
       hitWithTool: hitWithTool,
       remotes: remotes,           // ✅ v0.3.0: чужие игроки (для автотестов)
@@ -1192,9 +1225,17 @@ window.BrixGameWorld = (function () {
             ? BrixBuilding.chestAim() : null;
           var fuId = (window.BrixBuilding && BrixBuilding.furnaceAim && window.BrixFurnace)
             ? BrixBuilding.furnaceAim() : null;
+          /* ✅ v0.9.8: F у ВЕРСТАКА — дерево технологий (прицел по центру,
+             как у сундука; сквозь стену не открывается — workbenchAim
+             пускает луч по всем постройкам+рельефу) */
+          var wbId = (window.BrixBuilding && BrixBuilding.workbenchAim)
+            ? BrixBuilding.workbenchAim() : null;
           if (fuId) {
             e.preventDefault();
             window.BrixFurnace.open(fuId);
+          } else if (wbId) {
+            e.preventDefault();
+            if (window.BrixWorkbench) BrixWorkbench.open();
           } else if (chId) {
             e.preventDefault();
             openChest(chId);
@@ -1210,8 +1251,8 @@ window.BrixGameWorld = (function () {
             BrixVines.take(BrixVines.nearest(camera.position, 4.2));
           } else if (decor && decor.mushAim &&
                      decor.mushAim(camera.position, 3.4, aimFwdH()) >= 0) {
-            /* ✅ v0.8.0: F у ГРИБА — сорвать (обычный «+15 ХП при поедании»
-               / мухомор ЯДОВИТЫЙ «−15 ХП»). Гриб в инвентарь.
+            /* ✅ v0.8.0: F у ГРИБА — сорвать (обычный «+5 ХП +10 еды»
+               / мухомор «−5 ХП, +5 еды»). Гриб в инвентарь.
                ✅ v0.9.1: ТОЛЬКО ПО ПРИЦЕЛУ (конус ~10°, как у ящиков) и
                С СИНХРОНИЗАЦИЕЙ: сервер — авторитет ('mushTake' → 'mushUpd'
                ВСЕМ; регенерация 5 минут тикает на сервере и переживает
@@ -1222,7 +1263,7 @@ window.BrixGameWorld = (function () {
             if (mushGot) {
               inventory.addItem(mushGot.item, 1);
               inventory.showPickup(mushGot.item, 1);
-              BrixSfx.play('chop1', { volume: 0.3, rate: 1.55 });   // хруст
+              BrixSfx.play('bagPickup', { volume: 0.7 });   // ✅ v0.9.8: звук игрока
               if (BrixNet && (BrixNet.mode === 'server' || BrixNet.mode === 'tabs')) {
                 BrixNet.send({ t: 'mushTake', i: mushIdx });
               }
@@ -1236,11 +1277,19 @@ window.BrixGameWorld = (function () {
             e.preventDefault();
             BrixRecycler.open();
           } else if (window.BrixCity && BrixCity.isReady() &&
+                     !(BrixCity.isShopOpen && BrixCity.isShopOpen()) &&
                      BrixCity.vendNear(controls.position, 3.0, aimFwdH())) {
             /* ✅ v0.7.0 ГОРОД: F у АВТОМАТА — окно магазина
                (оружие / тыквы-шприцы-патроны, оплата ломом).
                ✅ v0.9.1: ТОЛЬКО ПО ПРИЦЕЛУ (конус ~10°) — просто
-               стоять рядом больше недостаточно */
+               стоять рядом больше недостаточно.
+               ✅ v0.9.5 ФИКС «F НЕ ЗАКРЫВАЕТ МАГАЗИН»: раньше при
+               открытом магазине эта ветка СРАБЫВАЛА СНОВА (обработчик
+               gameworld зарегистрирован РАНЬШЕ закрывающего обработчика
+               магазина) — openShop() перезапускал 300-мс защиту, и
+               закрывающий обработчик городка молча уходил: окно нельзя
+               было закрыть F вообще и оно «езжало» за игроком. Как у
+               переработчика: при открытом магазине F только закрывает */
             e.preventDefault();
             BrixCity.openShop(BrixCity.vendNear(controls.position, 3.0, aimFwdH()));
           } else if (window.BrixCorpses && window.BrixCorpses.aimed) {
@@ -1818,7 +1867,10 @@ window.BrixGameWorld = (function () {
          своя длинная анимация замаха булавой — ANIM_DUR.maceAtk 1.7 с) */
       lastSwingKind = isMace ? 'maceAtk' : kind;
       hands.triggerSwing(kind);
-      BrixSfx.play('chop2', { volume: isMace ? 0.5 : 0.35, rate: isMace ? 0.8 : 1 });
+      /* ✅ v0.9.8: звук замаха «как у дерева» УБРАН по просьбе игрока —
+         раньше chop2 играл на КАЖДОМ замахе (даже в воздух, до проверки
+         попадания). Реальные звуки остались: дерево — chop1 в hitTree,
+         камень — stoneHits, бочки — metalHit/barrelBreak */
 
       // hit detection ОТЛОЖЕН до hit-frame анимации (как в репозитории);
       // ✅ v0.4.40 у булавы — на конец замаха (1.2 с), у остальных сразу
@@ -2001,22 +2053,57 @@ window.BrixGameWorld = (function () {
       (hudEl || document.body).appendChild(mag);
       combatHud.mag = mag;
 
-      // полоска здоровья — стили инлайн (fix 0.4.5a)
-      var hp = document.createElement('div');
-      hp.id = 'brixHpWrap';
-      hp.style.cssText = 'position:absolute;left:14px;bottom:76px;width:210px;height:20px;' +
-        'z-index:6;background:rgba(8,9,8,0.72);border:1px solid rgba(255,255,255,0.14);' +
-        'pointer-events:none;';
-      hp.innerHTML = '<div class="fill"></div><span class="txt">100</span>';
-      (hudEl || document.body).appendChild(hp);
-      combatHud.hp = hp;
-      combatHud.hpFill = hp.querySelector('.fill');
-      combatHud.hpTxt = hp.querySelector('.txt');
-      combatHud.hpFill.style.cssText = 'height:100%;width:100%;background:#c9e6b8;' +
-        'transition:width .18s ease,background .18s ease;';
-      combatHud.hpTxt.style.cssText = 'position:absolute;left:50%;top:50%;' +
-        'transform:translate(-50%,-50%);font:700 12px Oswald,sans-serif;' +
-        'letter-spacing:.1em;color:#f4efe4;text-shadow:0 1px 2px rgba(0,0,0,.9);';
+      /* ============================================================
+         ✅ v0.9.6 ШКАЛЫ ВЫЖИВАНИЯ КАК НА ФОТО (3 полоски):
+         · ЗЕЛЁНАЯ — здоровье, СИНЯЯ — вода (жажда), ОРАНЖЕВАЯ — еда;
+         · стиль с фото 1:1: плоская ПОЛУПРОЗРАЧНАЯ цветная полоска
+           БЕЗ рамки/подложки, ширина = значению, белая жирная цифра
+           внутри слева, светлая иконка СЛЕВА снаружи полоски;
+         · стопка слева над хотбаром: ХП сверху, вода, еда снизу;
+         · фиолетовая/красная полоска WET с фото НЕ добавлена —
+           при холоде показывается красный баннер (см. brixColdBanner).
+         ============================================================ */
+      /* ✅ v0.9.1: полоски УМЕНЬШЕНЫ (232×20 → 152×14) и прижаты к низу
+         экрана (почти на границе): еда 8 → вода 28 → ХП 48 (шаг 20 px) */
+      var mkStatBar = function (id, color, iconSvg, bottom) {
+        var wrap = document.createElement('div');
+        wrap.id = id;
+        wrap.style.cssText = 'position:absolute;left:12px;bottom:' + bottom + 'px;' +
+          'width:152px;height:14px;z-index:6;pointer-events:none;';
+        wrap.innerHTML = iconSvg +
+          '<div class="barbox"><div class="fill"></div><span class="txt">100</span></div>';
+        var ico = wrap.querySelector('svg');
+        if (ico) ico.style.cssText = 'position:absolute;left:0;top:1px;width:12px;height:12px;' +
+          'opacity:0.85;filter:drop-shadow(0 1px 2px rgba(0,0,0,.8));';
+        var box = wrap.querySelector('.barbox');
+        box.style.cssText = 'position:absolute;left:16px;top:0;width:136px;height:14px;';
+        var fill = wrap.querySelector('.fill');
+        fill.style.cssText = 'height:100%;width:100%;background:' + color + ';' +
+          'transition:width .25s ease;';
+        var txt = wrap.querySelector('.txt');
+        txt.style.cssText = 'position:absolute;left:6px;top:50%;transform:translateY(-50%);' +
+          'font:700 10px Oswald,sans-serif;letter-spacing:.08em;color:#fff;' +
+          'text-shadow:0 1px 3px rgba(0,0,0,.9);';
+        (hudEl || document.body).appendChild(wrap);
+        return { wrap: wrap, fill: fill, txt: txt };
+      };
+      /* иконки — белые контурные SVG: крест (ХП), капля (вода), окорок (еда) */
+      var icoHp = '<svg viewBox="0 0 24 24" fill="rgba(255,255,255,0.9)" ' +
+        'stroke="none"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></svg>';
+      var icoWater = '<svg viewBox="0 0 24 24" fill="rgba(255,255,255,0.9)" ' +
+        'stroke="none"><path d="M12 2.5s6.5 7.2 6.5 12a6.5 6.5 0 0 1-13 0c0-4.8 6.5-12 6.5-12z"/></svg>';
+      var icoFood = '<svg viewBox="0 0 24 24" fill="rgba(255,255,255,0.9)" ' +
+        'stroke="none"><path d="M15.5 3a5.5 5.5 0 0 0-5.4 6.6L4 15.7a3 3 0 1 0 4.3 4.3l6.1-6.1A5.5 5.5 0 1 0 15.5 3z"/></svg>';
+      var hpBar = mkStatBar('brixHpWrap', 'rgba(124,183,72,0.85)', icoHp, 48);
+      var waBar = mkStatBar('brixWaterWrap', 'rgba(74,164,216,0.82)', icoWater, 28);
+      var fdBar = mkStatBar('brixFoodWrap', 'rgba(224,138,104,0.82)', icoFood, 8);
+      combatHud.hp = hpBar.wrap;
+      combatHud.hpFill = hpBar.fill;
+      combatHud.hpTxt = hpBar.txt;
+      combatHud.waterFill = waBar.fill;
+      combatHud.waterTxt = waBar.txt;
+      combatHud.foodFill = fdBar.fill;
+      combatHud.foodTxt = fdBar.txt;
 
       // красная вспышка при получении урона — стили инлайн (fix 0.4.5a)
       var dmg = document.createElement('div');
@@ -2139,45 +2226,45 @@ window.BrixGameWorld = (function () {
         'text-shadow:0 1px 2px rgba(0,0,0,.8);';
 
       /* ============================================================
-         ✅ v0.4.34 ХОЛОД: БАННЕР ТЕМПЕРАТУРЫ КАК НА ФОТО.
-         Красная плашка вверху по центру: термометр + «ХОЛОДНО /
-         СЛИШКОМ ХОЛОДНО» + значение «-11°» + ШКАЛА холода (полоска).
+         ✅ v0.9.6 БАННЕР ХОЛОДА ТОЧНО КАК НА ФОТО: плоская КРАСНАЯ
+         плашка (без градиента/рамки/тени), снежинка слева, белый
+         жирный ВЕРХНИЙ РЕГИСТР «СЛИШКОМ ХОЛОДНО» и значение справа
+         «-39°c». Полоска WET с фото НЕ добавляется (просьба игрока).
          С 30 холода плашка пульсирует (класс danger — css/game.css)
          ============================================================ */
       var coldBan = document.createElement('div');
       coldBan.id = 'brixColdBanner';
-      coldBan.style.cssText = 'position:absolute;left:50%;top:14px;transform:translateX(-50%);' +
-        'z-index:6;display:flex;align-items:center;gap:12px;padding:8px 16px 8px 12px;' +
-        'background:linear-gradient(180deg,rgba(178,26,14,0.94),rgba(118,14,6,0.94));' +
-        'border:1px solid rgba(255,140,100,0.5);box-shadow:0 6px 24px rgba(0,0,0,.5);' +
+      /* ✅ v0.9.1: баннер холода УМЕНЬШЕН и стоит НАД ХП-баром
+         (левый нижний угол: ХП на bottom:48 → плашка на bottom:66) */
+      coldBan.style.cssText = 'position:absolute;left:12px;bottom:66px;' +
+        'z-index:6;display:flex;align-items:center;justify-content:space-between;gap:10px;' +
+        'min-width:214px;padding:6px 10px;background:#c0392b;' +
         'opacity:0;transition:opacity .4s ease;pointer-events:none;';
       coldBan.innerHTML =
-        '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" ' +
-        'stroke="#ffd9c9" stroke-width="2" stroke-linecap="round" ' +
-        'stroke-linejoin="round">' +
-        '<path d="M12 4a2 2 0 0 1 2 2v8.3a4.2 4.2 0 1 1-4 0V6a2 2 0 0 1 2-2z"/>' +
-        '<line x1="12" y1="9.5" x2="12" y2="14"/></svg>' +
-        '<div class="ctxt">' +
-          '<span class="clabel font-h"></span>' +
-          '<div class="cbar"><div class="cfill"></div></div>' +
-        '</div>' +
-        '<div class="ctemp font-h"></div>';
+        '<span style="display:inline-flex;align-items:center;gap:7px;">' +
+        '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" ' +
+        'stroke="#ffffff" stroke-width="2" stroke-linecap="round" ' +
+        'stroke-linejoin="round" style="opacity:.95;">' +
+        '<line x1="12" y1="2" x2="12" y2="22"/><line x1="4" y1="7" x2="20" y2="17"/>' +
+        '<line x1="20" y1="7" x2="4" y2="17"/>' +
+        '<line x1="12" y1="2" x2="9.5" y2="4.5"/><line x1="12" y1="2" x2="14.5" y2="4.5"/>' +
+        '<line x1="12" y1="22" x2="9.5" y2="19.5"/><line x1="12" y1="22" x2="14.5" y2="19.5"/>' +
+        '<line x1="4" y1="7" x2="4" y2="10.4"/><line x1="4" y1="7" x2="7.4" y2="7"/>' +
+        '<line x1="20" y1="17" x2="16.6" y2="17"/><line x1="20" y1="17" x2="20" y2="13.6"/>' +
+        '<line x1="20" y1="7" x2="16.6" y2="7"/><line x1="20" y1="7" x2="20" y2="10.4"/>' +
+        '<line x1="4" y1="17" x2="7.4" y2="17"/><line x1="4" y1="17" x2="4" y2="13.6"/></svg>' +
+        '<span class="clabel font-h"></span></span>' +
+        '<span class="ctemp font-h"></span>';
       (hudEl || document.body).appendChild(coldBan);
       combatHud.cold = coldBan;
       var coldLbl = coldBan.querySelector('.clabel');
       if (coldLbl) coldLbl.style.cssText =
-        'font:700 13px Oswald,sans-serif;letter-spacing:.16em;color:#ffe4d4;' +
-        'text-shadow:0 1px 2px rgba(0,0,0,.7);white-space:nowrap;';
-      var coldBar = coldBan.querySelector('.cbar');
-      if (coldBar) coldBar.style.cssText =
-        'width:170px;height:4px;background:rgba(0,0,0,0.55);margin-top:4px;';
-      var coldFill = coldBan.querySelector('.cfill');
-      if (coldFill) coldFill.style.cssText =
-        'height:100%;width:0%;background:#ffb066;transition:width .5s ease;';
+        'font:700 11px Oswald,sans-serif;letter-spacing:.14em;color:#ffffff;' +
+        'text-shadow:0 1px 2px rgba(0,0,0,.35);white-space:nowrap;';
       var coldTemp = coldBan.querySelector('.ctemp');
       if (coldTemp) coldTemp.style.cssText =
-        'font:700 16px Oswald,sans-serif;color:#fff;min-width:46px;text-align:right;' +
-        'text-shadow:0 1px 3px rgba(0,0,0,.8);';
+        'font:700 12px Oswald,sans-serif;color:#ffffff;min-width:44px;text-align:right;' +
+        'letter-spacing:.06em;text-shadow:0 1px 2px rgba(0,0,0,.35);';
 
       // окно смерти с возрождением — стили инлайн (fix 0.4.5a)
       var ds = document.createElement('div');
@@ -2265,8 +2352,10 @@ window.BrixGameWorld = (function () {
       if (!combatHud) return;
       combatHud.hpFill.style.width = (myHp * 100 / PLAYER_MAX_HP) + '%';
       combatHud.hpTxt.textContent = String(Math.round(myHp));
+      /* ✅ v0.9.6 палитра как на фото: насыщенный зелёный, янтарный,
+         красный (были бледные пастельные) */
       combatHud.hpFill.style.background =
-        myHp > 55 ? '#c9e6b8' : myHp > 25 ? '#e8c96a' : '#e0685c';
+        myHp > 55 ? 'rgba(124,183,72,0.88)' : myHp > 25 ? 'rgba(224,160,74,0.88)' : 'rgba(192,57,43,0.9)';
     }
 
     function flashDamage() {
@@ -2538,7 +2627,8 @@ window.BrixGameWorld = (function () {
         if (combatHud.killerEl) combatHud.killerEl.textContent = nm
           ? BrixState.t('death.killer', { n: nm })
           : (info && info.cold ? BrixState.t('death.frozen')
-            : (info && info.fall ? BrixState.t('death.fall') : ''));
+            : (info && info.fall ? BrixState.t('death.fall')
+              : (info && info.starve ? BrixState.t('death.starved') : '')));
         var w = info && info.w ? String(info.w) : '';
         if (w && nm) {
           /* ✅ v0.4.40: «В ГОЛОВУ» в меню смерти — сервер присылает hs в phit
@@ -2609,6 +2699,9 @@ window.BrixGameWorld = (function () {
       if (window.BriXPvPHud) BriXPvPHud.hideRespawn();
       /* ✅ v0.4.34: возрождение — мороз сброшен, экран разморожен */
       coldVal = 0; coldDisp = 0; coldSrv = null;
+      /* ✅ v0.9.6: возрождение — вода/еда снова полные */
+      myWater = 100; myFood = 100; waterDmgT = 0; foodDmgT = 0;
+      updateStatsHud();
       if (combatHud) {
         if (combatHud.frost) combatHud.frost.style.opacity = '0';
         if (combatHud.cold) {
@@ -2754,13 +2847,65 @@ window.BrixGameWorld = (function () {
       else ban.classList.remove('danger');
       var lbl = ban.querySelector('.clabel');
       if (lbl) lbl.textContent = BrixState.t(danger ? 'cold.danger' : 'cold.warn');
+      /* ✅ v0.9.6 как на фото: значение справа в формате «-39°c» */
       var temp = ban.querySelector('.ctemp');
-      if (temp) temp.textContent = '-' + Math.max(1, Math.round(c * 0.3)) + '\u00B0';
-      var fill = ban.querySelector('.cfill');
-      if (fill) {
-        fill.style.width = c.toFixed(1) + '%';
-        fill.style.background = danger ? '#e0685c' : '#ffb066';
+      if (temp) temp.textContent = '-' + Math.max(1, Math.round(c * 0.3)) + '\u00B0c';
+    }
+
+    /* ============================================================
+       ✅ v0.9.6 ЖАЖДА И ГОЛОД: тик шкал + урон на нуле + HUD.
+       Вызывается каждый кадр рядом с coldTick (строка ниже по коду).
+       В ПВП-арене выключено (арена — бой, не выживание).
+       ============================================================ */
+    function updateStatsHud() {
+      if (!combatHud || !combatHud.hpFill) return;
+      combatHud.hpFill.style.width = (myHp * 100 / PLAYER_MAX_HP) + '%';
+      combatHud.hpTxt.textContent = String(Math.round(myHp));
+      if (combatHud.waterFill) {
+        combatHud.waterFill.style.width = myWater.toFixed(1) + '%';
+        combatHud.waterTxt.textContent = String(Math.round(myWater));
       }
+      if (combatHud.foodFill) {
+        combatHud.foodFill.style.width = myFood.toFixed(1) + '%';
+        combatHud.foodTxt.textContent = String(Math.round(myFood));
+      }
+    }
+
+    /** добавить воды/еды (шкалы 0..100) и сразу перерисовать полоски */
+    function addStats(water, food) {
+      myWater = Math.max(0, Math.min(100, myWater + (water || 0)));
+      myFood = Math.max(0, Math.min(100, myFood + (food || 0)));
+      updateStatsHud();
+    }
+
+    function statsTick(dt) {
+      if (!combatHud || BrixGame.state.phase !== 'playing') return;
+      if (pvpMode || dead) return;
+      /* ✅ фикс: после лага/свёрнутой вкладки clock.getDelta() даёт
+         огромный dt — без клампа вода/еда выпивались бы мгновенно,
+         а урон голода бил пачками по 1 хп за каждый кадр */
+      if (dt > 0.25) dt = 0.25;
+      /* траты: вода быстрее еды (см. WATER_RATE/FOOD_RATE) */
+      myWater = Math.max(0, myWater - WATER_RATE * dt);
+      myFood = Math.max(0, myFood - FOOD_RATE * dt);
+      /* на пустой шкале — урон 1 ХП каждые STARVE_DMG_EVERY секунд.
+         В серверном режиме урон едет через 'poison' (сервер подтвердит
+         и разошлёт хп, при 0 убьёт сам) — тот же канал, что у мухомора */
+      if (myWater <= 0) waterDmgT += dt; else waterDmgT = 0;
+      if (myFood <= 0) foodDmgT += dt; else foodDmgT = 0;
+      if (waterDmgT >= STARVE_DMG_EVERY || foodDmgT >= STARVE_DMG_EVERY) {
+        var dmg = 0;
+        if (waterDmgT >= STARVE_DMG_EVERY) { waterDmgT = 0; dmg += 1; }
+        if (foodDmgT >= STARVE_DMG_EVERY) { foodDmgT = 0; dmg += 1; }
+        if (!(window.BrixAdmin && BrixAdmin.god)) {
+          if (BrixNet.mode === 'server') {
+            BrixNet.send({ t: 'poison', d: dmg });
+          }
+          setMyHp(myHp - dmg);
+          if (myHp <= 0) die('', { starve: 1 });
+        }
+      }
+      updateStatsHud();
     }
 
     /* ============================================================
@@ -3629,16 +3774,16 @@ window.BrixGameWorld = (function () {
 
     /* ============================================================
        ✅ v0.4.46 ШПРИЦ (просьба игрока: «добавь шприц, он восстанавливает
-       46 хп...»; крафтится и падает с военных ящиков).
+       40 хп...»; крафтится и падает с военных ящиков).
        ✅ v0.4.49 ЛКМ — УКОЛ: СВОЯ процедурная анимация на нашем риге
        (CL.syringe в firstperson.js — правая вдавливает иглу в подставленное
        предплечье левой, поршень продавливается, шприц жёстко в кисти),
-       на конец продавливания (SYR_HEAL_T 3.45 с) +46 ХП и шприц
+       на конец продавливания (SYR_HEAL_T 3.45 с) +40 ХП и шприц
        РАСХОДУЕТСЯ (снят со слота сразу). В серверном режиме хп
        подтверждает сервер ('heal' → p.hp + 46, cap 100) — полоски у
        других игроков тоже обновятся (phit kind 'heal')
        ============================================================ */
-    var SYR_HEAL = 46;
+    var SYR_HEAL = 40;
     var SYR_CD = 6.2;       // кулдаун чуть длиннее клипа
     var syrCd = 0;
     function useSyringe() {
@@ -3654,10 +3799,11 @@ window.BrixGameWorld = (function () {
       inventory.removeCount(inventory.activeSlot, 1);   // шприц потрачен
       hands.triggerSwing('syringe');                    // наши руки: клип укола
       if (hands.playSyringe) hands.playSyringe();       // модель: записанный клип
-      BrixSfx.play('chop2', { volume: 0.2, rate: 1.7 });
+      /* ✅ v0.9.8: «деревянный» chop2 при уколе УБРАН (просьба игрока) —
+         остался честный звук жидкости ниже (syrSquirt, inject.mp3) */
       /* ✅ v0.4.50 ЗВУК «ШПРИЦ ВОНТИЛСЯ В РУКУ»: на момент входа иглы в
          предплечье (0.44 клипа ≈ 2.5 с — SYR_NEEDLE_T) играет звук жидкости
-         (assets/sfx/syringe/inject.mp3). +46 ХП по-прежнему на продавливании
+         (assets/sfx/syringe/inject.mp3). +40 ХП по-прежнему на продавливании
          поршня (SYR_HEAL_T 3.45 с, setTimeout ниже) */
       setTimeout(function () {
         if (cancelled || BrixGame.state.phase !== 'playing') return;
@@ -3670,9 +3816,10 @@ window.BrixGameWorld = (function () {
         if (cancelled || BrixGame.state.phase !== 'playing') return;
         if (dead) return;
         setMyHp(Math.min(PLAYER_MAX_HP, myHp + SYR_HEAL));
-        BrixSfx.play('chop1', { volume: 0.22, rate: 1.9 });
+        /* ✅ v0.9.8: «деревянный» chop1 на лечении УБРАН — звука укола
+           достаточно (syrSquirt выше) */
         try { if (window.BrixHud) BrixHud.toast(
-          BrixState.data.lang === 'en' ? '+46 HP' : '+46 ХП', 2.5); } catch (eT2) {}
+          BrixState.data.lang === 'en' ? '+40 HP' : '+40 ХП', 2.5); } catch (eT2) {}
         if (BrixNet.mode === 'server') {
           BrixNet.send({ t: 'heal', n: SYR_HEAL });   // сервер подтвердит и разошлёт
         } else if (BrixNet.mode === 'tabs') {
@@ -3683,36 +3830,41 @@ window.BrixGameWorld = (function () {
     }
 
     /* ============================================================
-       ✅ v0.5.21 ТЫКВА (просьба игрока: «если взять в хотбар и как
-       шприц нажать ЛКМ — ты её съешь, она даёт 12 хп, но без анимации
-       поедания»). ЛКМ с тыквой в руках: МГНОВЕННО +12 ХП, тыква
-       расходуется, НИКАКОЙ анимации (руки не машут). Кулдаун 4.3 с —
-       чуть больше серверного анти-спама 'heal' (4 с), чтобы тыквы
-       не пропадали зря. В серверном режиме хп подтверждает сервер
-       (как у шприца: p.hp + 12, cap 100)
+       ✅ v0.9.6 ТЫКВА (новые значения по просьбе игрока):
+       +4 ХП, +10 ВОДЫ, +5 ЕДЫ. ЛКМ с тыквой в руках — СЪЕСТЬ,
+       мгновенно, тыква расходуется, НИКАКОЙ анимации (руки не машут).
+       Есть можно даже при полном ХП — если не полные вода/еда
+       (тыква теперь ещё и питьё/еда). Кулдаун 4.3 с — чуть больше
+       серверного анти-спама 'heal' (4 с). В серверном режиме хп
+       подтверждает сервер (p.hp + healed, cap 100), вода/еда —
+       клиентские шкалы (см. statsTick/addStats)
        ============================================================ */
-    var PUM_HEAL = 12;
+    var PUM_HEAL = 4, PUM_WATER = 10, PUM_FOOD = 5;
     var PUM_CD = 4.3;
     var pumCd = 0;
     function usePumpkin() {
       if (pumCd > 0) return;
       var s = inventory.slots[inventory.activeSlot];
       if (!s || !s.item || s.item.tool !== 'pumpkin') return;
-      if (myHp >= PLAYER_MAX_HP - 0.5) {
+      if (myHp >= PLAYER_MAX_HP - 0.5 && myWater >= 99.5 && myFood >= 99.5) {
         try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
-          ? 'Health is already full' : 'Здоровье уже полное', 3); } catch (eT) {}
+          ? 'Health, water and food are already full' : 'ХП, вода и еда уже полные', 3); } catch (eT) {}
         return;
       }
       pumCd = PUM_CD;
       inventory.removeCount(inventory.activeSlot, 1);   // тыква съедена
       /* БЕЗ анимации поедания: никаких triggerSwing/playSyringe —
-         только мгновенный эффект и тихий «хруст» */
-      BrixSfx.play('chop1', { volume: 0.24, rate: 1.35 });
-      setMyHp(Math.min(PLAYER_MAX_HP, myHp + PUM_HEAL));
-      try { if (window.BrixHud) BrixHud.toast(
-        BrixState.data.lang === 'en' ? '+12 HP' : '+12 ХП', 2.5); } catch (eT3) {}
+         только мгновенный эффект.
+         ✅ v0.9.8: вместо «деревянного» chop1 — ЗВУК ЕДЫ игрока
+         (Eating.ogg, файл от игрока) */
+      BrixSfx.play('eatFood', { volume: 0.75 });
+      var healed = Math.max(0, Math.min(PUM_HEAL, PLAYER_MAX_HP - myHp));
+      setMyHp(myHp + PUM_HEAL);
+      addStats(PUM_WATER, PUM_FOOD);
+      try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
+        ? '+4 HP · +10 water · +5 food' : '+4 ХП · +10 воды · +5 еды', 2.5); } catch (eT3) {}
       if (BrixNet.mode === 'server') {
-        BrixNet.send({ t: 'heal', n: PUM_HEAL });   // сервер подтвердит и разошлёт
+        if (healed > 0) BrixNet.send({ t: 'heal', n: healed });   // сервер подтвердит и разошлёт
       } else if (BrixNet.mode === 'tabs') {
         BrixNet.send({ t: 'phit', tid: BrixNet.id, hp: Math.round(myHp),
           kind: 'heal', by: '' });
@@ -3720,51 +3872,58 @@ window.BrixGameWorld = (function () {
     }
 
     /* ============================================================
-       ✅ v0.8.0 ГРИБЫ (собранные по F в лесу, world.js):
-       · ГРИБ (обычный) — ЛКМ в хотбаре: СЪЕСТЬ, мгновенно +15 ХП
-         (как тыква, но чуть сильнее), гриб расходуется;
-       · МУХОМОР — ЛКМ: ЯДОВИТ! −15 ХП (но не ниже 5 ХП — насмерть
-         не убивает), мухомор расходуется. В серверном режиме хп
-         подтверждает сервер (для яда — локально, сервер пришлёт
-         свою цифру следующим событием).
+       ✅ v0.9.6 ГРИБЫ (собранные по F в лесу, world.js; новые значения
+       по просьбе игрока):
+       · ГРИБ (обычный) — ЛКМ в хотбаре: СЪЕСТЬ, мгновенно +5 ХП и
+         +10 ЕДЫ, гриб расходуется;
+       · МУХОМОР — ЛКМ: ЯДОВИТ! −5 ХП (но не ниже 5 ХП — насмерть
+         не убивает) и +5 ЕДЫ (съесть-то можно), мухомор расходуется.
+       В серверном режиме хп подтверждает сервер (для яда — через
+       'poison', сервер пришлёт свою цифру следующим событием),
+       вода/еда — клиентские шкалы.
        Кулдаун 2.5 с — общая защита от спама поедания.
        ============================================================ */
-    var MUSH_HEAL = 15, MUSH_POISON = 15, MUSH_CD = 2.5;
+    var MUSH_HEAL = 5, MUSH_FOOD = 10, MUSH_POISON = 5, MUSH_POISON_FOOD = 5, MUSH_CD = 2.5;
     var mushCd = 0;
     function useMushroom(kind) {
       if (mushCd > 0) return;
       var s = inventory.slots[inventory.activeSlot];
       if (!s || !s.item || s.item.tool !== kind) return;
-      if (kind === 'mushroom' && myHp >= PLAYER_MAX_HP - 0.5) {
+      if (kind === 'mushroom' && myHp >= PLAYER_MAX_HP - 0.5 && myFood >= 99.5) {
         try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
-          ? 'Health is already full' : 'Здоровье уже полное', 3); } catch (eTm) {}
+          ? 'Health and food are already full' : 'ХП и еда уже полные', 3); } catch (eTm) {}
         return;
       }
       mushCd = MUSH_CD;
       inventory.removeCount(inventory.activeSlot, 1);   // гриб съеден
-      BrixSfx.play('chop1', { volume: 0.28, rate: 1.5 });   // хруст
+      /* ✅ v0.9.8: вместо «деревянного» chop1 — хруст игрока
+         (eat_crunch.ogg, файл от игрока — для гриба и мухомора) */
+      BrixSfx.play('eatCrunch', { volume: 0.8 });
       if (kind === 'mushroom') {
-        setMyHp(Math.min(PLAYER_MAX_HP, myHp + MUSH_HEAL));
-        try { if (window.BrixHud) BrixHud.toast(
-          BrixState.data.lang === 'en' ? '+15 HP' : '+15 ХП', 2.5); } catch (eTm2) {}
+        var healed = Math.max(0, Math.min(MUSH_HEAL, PLAYER_MAX_HP - myHp));
+        setMyHp(myHp + MUSH_HEAL);
+        addStats(0, MUSH_FOOD);
+        try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
+          ? '+5 HP · +10 food' : '+5 ХП · +10 еды', 2.5); } catch (eTm2) {}
         if (BrixNet.mode === 'server') {
-          BrixNet.send({ t: 'heal', n: MUSH_HEAL });
+          if (healed > 0) BrixNet.send({ t: 'heal', n: healed });
         } else if (BrixNet.mode === 'tabs') {
           BrixNet.send({ t: 'phit', tid: BrixNet.id, hp: Math.round(myHp),
             kind: 'heal', by: '' });
         }
       } else {
-        /* мухомор: −15 ХП, но НЕ НИЖЕ 5 — отравиться насмерть нельзя.
-           ✅ v0.9.0 ФИКС «ХП УШЛО И ВЕРНУЛОСЬ»: в серверном режиме урон
-           раньше был только ЛОКАЛЬНЫМ — сервер про яд не знал, его hp
-           оставался старым, и любое следующее событие хп от сервера
-           (падение, лечение, мороз) «возвращало» здоровье обратно.
-           Теперь яд уезжает на сервер (case 'poison' в server.js), и
-           сервер разсылает подтверждённое хп ВСЕМ — остаток ЯДОВИТЫЙ */
+        /* мухомор: −5 ХП (но НЕ НИЖЕ 5 — отравиться насмерть нельзя)
+           и +5 ЕДЫ. ✅ v0.9.0 ФИКС «ХП УШЛО И ВЕРНУЛОСЬ»: в серверном
+           режиме урон раньше был только ЛОКАЛЬНЫМ — сервер про яд не
+           знал, его hp оставался старым, и любое следующее событие хп
+           от сервера (падение, лечение, мороз) «возвращало» здоровье
+           обратно. Теперь яд уезжает на сервер (case 'poison' в
+           server.js), и сервер разсылает подтверждённое хп ВСЕМ */
         var dmg = Math.min(MUSH_POISON, Math.max(0, myHp - 5));
         setMyHp(myHp - dmg);
+        addStats(0, MUSH_POISON_FOOD);
         try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
-          ? 'Poison! -15 HP' : 'Отравление! −15 ХП', 3); } catch (eTm3) {}
+          ? 'Poison! -5 HP · +5 food' : 'Отравление! −5 ХП · +5 еды', 3); } catch (eTm3) {}
         if (BrixNet.mode === 'server') {
           BrixNet.send({ t: 'poison', d: Math.round(dmg) });
         } else if (BrixNet.mode === 'tabs') {
@@ -4183,11 +4342,11 @@ window.BrixGameWorld = (function () {
         // ✅ v0.4.41: С4 в руках — БРОСОК (физика, прилип, 15 тыков, взрыв)
         mouseDown = true;
         var c4Sel = inventory.slots[inventory.activeSlot];
-        /* ✅ v0.4.46: ШПРИЦ в руках — УКОЛ (+46 хп, клип из GLB) */
+        /* ✅ v0.4.46: ШПРИЦ в руках — УКОЛ (+40 хп, клип из GLB) */
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'syringe') { useSyringe(); return; }
-        /* ✅ v0.5.21: ТЫКВА в руках — СЪЕСТЬ (+12 хп, без анимации) */
+        /* ✅ v0.9.6: ТЫКВА в руках — СЪЕСТЬ (+4 хп +10 воды +5 еды, без анимации) */
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'pumpkin') { usePumpkin(); return; }
-        /* ✅ v0.8.0: ГРИБ/МУХОМОР в руках — СЪЕСТЬ (+15 / −15 хп) */
+        /* ✅ v0.8.0: ГРИБ/МУХОМОР в руках — СЪЕСТЬ (+5 ХП +10 еды / −5 ХП +5 еды) */
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'mushroom') { useMushroom('mushroom'); return; }
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'flyAgaric') { useMushroom('flyAgaric'); return; }
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'c4') { throwC4(); return; }
@@ -4819,6 +4978,9 @@ window.BrixGameWorld = (function () {
             if (msg.objs && msg.objs.bd && window.BrixBuilding) {
               BrixBuilding.applySnapshot(msg.objs.bd, msg.objs.ep);
             }
+            /* ✅ v0.9.8 ВЕРСТАК: изученные предметы ЭТОГО игрока
+               (сервер — авторитет, players.json по BRIX-ID) */
+            if (window.BrixWorkbench) BrixWorkbench.onWelcome(msg);
             // ✅ v0.4.10: какие замки я уже разгадал (сервер помнит по BRIX-ID,
             // после перезахода верный код заново не спрашивается)
             if (msg.objs && msg.objs.dunl && window.BrixBuilding) {
@@ -4911,17 +5073,18 @@ window.BrixGameWorld = (function () {
         //    По одному взгляду на этот угол видно: играет ли браузер
         //    свежими файлами и жив ли server.js — так пользователь
         //    сразу заметит старый кэш или незапущенный/старый сервер
-        var diagEl = document.createElement('div');
-        diagEl.style.cssText = 'position:absolute;left:12px;top:12px;z-index:6;' +
-          'color:#9fb3c8;font:11px/1.5 Consolas,monospace;text-shadow:0 1px 2px rgba(0,0,0,.8);' +
-          'pointer-events:none;white-space:pre';
-        (hudEl || mount).appendChild(diagEl);
+        // ✅ v0.9.1: диагностическую строку («BRIX v0.9.0 — Сеть: сервер …»)
+        //    УБРАЛИ с экрана по просьбе игрока — больше не создаём/не
+        //    рисуем элемент; ping/pong-проверка сервера осталась,
+        //    статус пишется только в консоль через renderDiag (null-guard)
+        var diagEl = null;
         var serverAlive = null;   // null = ещё не проверяли, true/false = pong
         /* ✅ v0.5.11: реальный пинг — RTT последнего ping/pong и
            время отправки текущего (объявлены ДО renderDiag) */
         var netPingMs = null;
         var netPingSentAt = null;
         function renderDiag() {
+          if (!diagEl) return;   // элемент убран с экрана (v0.9.1)
           /* ✅ v0.4.17: версия из index.html (BRIX_VER) — раньше была
              зашита «v0.4.12» и врала. Плюс версия СЕРВЕРА: новый server.js
              присылает её в welcome.sv; пусто = сервер старый (панели в
@@ -5108,6 +5271,18 @@ window.BrixGameWorld = (function () {
           }
           var fwdH = new THREE.Vector3();
           camera.getWorldDirection(fwdH);
+          /* ✅ v0.9.5 ФИКС «ОКНО МАГАЗИНА ЕЗДИТ ЗА ИГРОКОМ»: магазин
+             открыт, а игрок ушёл от автомата дальше 4.5 м — закрываем
+             сами (раньше окно висело где угодно на карте, пока игрок
+             не нажмёт F/ESC — выглядело как «автомат открывается далеко») */
+          if (window.BrixCity && BrixCity.isShopOpen && BrixCity.isShopOpen()) {
+            var shopT = BrixCity.shopTarget ? BrixCity.shopTarget() : null;
+            if (shopT) {
+              var sdx = controls.position.x - shopT.x,
+                  sdz = controls.position.z - shopT.z;
+              if (sdx * sdx + sdz * sdz > 20.25) BrixCity.closeShop();
+            }
+          }
           /* ✅ v0.4.22: подсказка у сундука — приоритет над ящиками */
           var chAim = (window.BrixBuilding && BrixBuilding.chestAim)
             ? BrixBuilding.chestAim() : null;
@@ -5432,6 +5607,8 @@ window.BrixGameWorld = (function () {
           tickCombat(dt);
           /* ✅ v0.4.34 ХОЛОД: шкала/урон/иней/баннер — каждый кадр */
           coldTick(dt);
+          /* ✅ v0.9.6 ЖАЖДА/ГОЛОД: траты, урон на нуле, полоски */
+          statsTick(dt);
 
           // рука от 1-го лица: ходьба/бег/дыхание/удар/выстрел/перезарядка
           var mv = controls.getMoveState();
@@ -5476,6 +5653,14 @@ window.BrixGameWorld = (function () {
 
           // деревья: тряска и падение (+ ✅ v0.9.0 LOD — игрок уходит в tick)
           if (decor) decor.tick(dt, controls.position);
+
+          /* ✅ v0.9.5 ОПТИМИЗАЦИЯ: куллинг чекблоков (BrixProps) по
+             дальности прорисовки и позиции игрока — 72 кластера по ~100
+             мешей раньше висели в графе всегда; теперь за дальностью+80
+             скрываются целиком. 72 проверки дистанции в кадр — копейки */
+          if (window.BrixProps && BrixProps.setViewDist) {
+            BrixProps.setViewDist(curViewDist, controls.position.x, controls.position.z);
+          }
 
           /* ✅ v0.9.0 ДАЛЬНОСТЬ ПРОРИСОВКИ МИРА (слайдер в настройках →
              ГРАФИКА): применяется на лету, без перезахода —

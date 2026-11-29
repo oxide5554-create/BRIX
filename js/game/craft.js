@@ -97,7 +97,7 @@ window.BrixCraft = (function () {
     /* ✅ v0.4.40 булава — тяжёлое оружие: дерево на рукоять, металл на
        голову и обручи. Дорого — она ОДНОУДАРНАЯ (в голову 97) */
     { id: 'mace',         cat: 'weapon', out: 'mace',         req: [['wood', 30], ['metal', 25], ['scrap', 10]] },
-    /* ✅ v0.4.46 ШПРИЦ (+46 хп): медицина из металлолома и фрагментов
+    /* ✅ v0.4.46 ШПРИЦ (+40 хп с v0.9.6): медицина из металлолома и фрагментов
        (игла/корпус). Ещё падает из военных ящиков */
     { id: 'syringe',      cat: 'tool',   out: 'syringe',      req: [['scrap', 20], ['metal', 10]] },
     /* ✅ v0.4.44 С4 — НОВЫЙ РЕЦЕПТ (просьба игрока): 100 пороха +
@@ -161,6 +161,10 @@ window.BrixCraft = (function () {
 
   /** сколько раз МОЖНО скрафтить прямо сейчас */
   function canCraftCount(rec) {
+    /* ✅ v0.9.8 ВЕРСТАК: НЕ ИЗУЧЕННЫЙ предмет НЕ крафтится, даже если
+       есть все ресурсы. Гейт — дерево технологий BrixWorkbench: рецепт
+       вне дерева крафтится свободно, из дерева — только после изучения */
+    if (window.BrixWorkbench && !BrixWorkbench.canCraft(rec.id)) return 0;
     var iv = inv();
     if (!iv) return 0;
     var n = Infinity;
@@ -169,6 +173,19 @@ window.BrixCraft = (function () {
       n = Math.min(n, Math.floor(have / rec.req[i][1]));
     }
     return n === Infinity ? 0 : n;
+  }
+
+  /** ✅ v0.9.8: для панели верстака — требования рецепта
+      [[itemId, count, itemName], ...] или null (рецепта нет/бесплатно) */
+  function recipeInfo(id) {
+    var rec = recById(id);
+    if (!rec) return null;
+    return {
+      id: rec.id, out: rec.out, yield: rec.yield || 1,
+      req: rec.req.map(function (r) {
+        return [r[0], r[1], itemName(r[0])];
+      })
+    };
   }
 
   function recById(id) {
@@ -392,12 +409,22 @@ window.BrixCraft = (function () {
 
     var btn = root.querySelector('#bxcCraftBtn');
     var cc = canCraftCount(rec);
-    btn.classList.toggle('ready', cc >= 1);
-    btn.textContent = ru('CRAFT', 'СКАФТ') + (qty > 1 ? ' ×' + qty : '');
-    btn.title = cc >= 1
-      ? ru('Make ' + qty + ' (resources allow ' + cc + ')',
-           'Сделать ×' + qty + ' (ресурсов хватает на ' + cc + ')')
-      : ru('Not enough resources', 'Не хватает ресурсов');
+    /* ✅ v0.9.8: предмет не из дерева изучений или изучен — обычная кнопка;
+       из дерева и НЕ изучен — кнопка «НЕ ИЗУЧЕНО» вместо «СКАФТ» */
+    var notRes = window.BrixWorkbench && !BrixWorkbench.canCraft(rec.id);
+    if (notRes) {
+      btn.classList.remove('ready');
+      btn.textContent = ru('NOT RESEARCHED', 'НЕ ИЗУЧЕНО');
+      btn.title = ru('Research it at a workbench first: place a Workbench (building plan), aim at it, press F',
+        'Сначала изучи на верстаке: поставь Верстак через план строителя, наведи прицел и нажми F');
+    } else {
+      btn.classList.toggle('ready', cc >= 1);
+      btn.textContent = ru('CRAFT', 'СКАФТ') + (qty > 1 ? ' ×' + qty : '');
+      btn.title = cc >= 1
+        ? ru('Make ' + qty + ' (resources allow ' + cc + ')',
+             'Сделать ×' + qty + ' (ресурсов хватает на ' + cc + ')')
+        : ru('Not enough resources', 'Не хватает ресурсов');
+    }
   }
 
   /* ---------- полка ИНВЕНТАРЬ (все слоты с иконками) ---------- */
@@ -442,6 +469,8 @@ window.BrixCraft = (function () {
     RECIPES.forEach(function (rec) {
       if (cat !== 'all' && rec.cat !== cat) return;
       var cc = canCraftCount(rec);
+      /* ✅ v0.9.8: не изученный верстаком рецепт — серая строка с меткой */
+      var notRes = window.BrixWorkbench && !BrixWorkbench.canCraft(rec.id);
       var row = document.createElement('div');
       row.className = 'bxc-row' + (rec.id === selId ? ' sel' : '') + (cc >= 1 ? '' : ' nores');
       var reqHtml = rec.req.map(function (r) {
@@ -457,7 +486,9 @@ window.BrixCraft = (function () {
           '</div>' +
           '<div class="bxc-row-req">' + reqHtml + '</div>' +
         '</div>' +
-        '<div class="bxc-row-cc font-h">' + (cc >= 1 ? '×' + cc : ru('NO RES', 'НЕТ РЕС.')) + '</div>';
+        '<div class="bxc-row-cc font-h">' +
+        (notRes ? '🔒 ' + ru('NOT RES.', 'НЕ ИЗУЧ.')
+                : (cc >= 1 ? '×' + cc : ru('NO RES', 'НЕТ РЕС.'))) + '</div>';
       row.onclick = function () {
         sfx('hover');
         selId = rec.id;
@@ -487,6 +518,14 @@ window.BrixCraft = (function () {
     var iv = inv();
     var rec = recById(selId);
     if (!iv || !rec) return;
+    /* ✅ v0.9.8 ВЕРСТАК: жёсткий гейт — НЕ ИЗУЧЕННЫЙ предмет не
+       крафтится НИКОГДА, даже если в инвентаре все ресурсы */
+    if (window.BrixWorkbench && !BrixWorkbench.canCraft(rec.id)) {
+      toast(ru('Этот предмет ещё НЕ ИЗУЧЕН — поставь Верстак (план строителя → ВЕРСТАК), наведи прицел и нажми F: дерево технологий',
+        'This item is NOT RESEARCHED — place a Workbench (building plan → WORKBENCH), aim at it and press F: tech tree'), 7);
+      sfx('back');
+      return;
+    }
     /* ✅ v0.4.60: предмет создаётся БАЗОВЫЙ; выбранный скин (если куплен
        и подходит предмету) прикрепляется к слоту — «костюм». Скин НЕ
        тратится: ресурсов списывается ровно как в обычном крафте */
@@ -626,6 +665,7 @@ window.BrixCraft = (function () {
     open: openPanel,
     close: close,
     isOpen: isOpen,
+    recipeInfo: recipeInfo,   /* ✅ v0.9.8: требования рецепта для верстака */
     /** полный сброс при выходе из мира (gameworld.stop) */
     shutdown: function () {
       close();

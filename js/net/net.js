@@ -884,6 +884,15 @@ window.BrixNet = (function () {
     if (tid) m.tid = tid;
     send(m);
   }
+  /* ✅ v0.9.8 ВЕРСТАК: постановка (wbplace) — как сундук/печка */
+  function sendWbPlace(x, z, y, rot, tid) {
+    if (mode === 'off') return;
+    var m = { t: 'wbplace', x: Math.round(x * 100) / 100,
+      z: Math.round(z * 100) / 100, y: Math.round(y * 100) / 100,
+      rot: Math.round(rot * 100) / 100 };
+    if (tid) m.tid = tid;
+    send(m);
+  }
   function sendFuTog(id) {
     if (mode === 'off') return;
     send({ t: 'futog', id: id });
@@ -965,6 +974,8 @@ window.BrixNet = (function () {
     sendFuTog: sendFuTog,
     sendFuPut: sendFuPut,
     sendFuTake: sendFuTake,
+    /* ✅ v0.9.8: верстак */
+    sendWbPlace: sendWbPlace,
     sendSocial: sendSocial,
     sendWorldTo: sendWorldTo,
     setStatusEl: setStatusEl,

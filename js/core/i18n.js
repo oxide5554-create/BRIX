@@ -207,6 +207,8 @@ window.BrixI18N = (function () {
     'wx.clear': 'Ясно',
     'wx.gloomy': 'Хмуро',
     'death.frozen': 'ТЫ ЗАМЁРЗ НАСМЕРТЬ',
+    /* ✅ v0.9.6: смерть от голода и жажды */
+    'death.starved': 'ТЫ УМЕР ОТ ГОЛОДА И ЖАЖДЫ',
     /* ✅ v0.4.44: смерть от падения с высоты */
     'death.fall': 'ТЫ РАЗБИЛСЯ НАСМЕРТЬ',
     /* ✅ v0.4.44: меню печки */
@@ -666,6 +668,8 @@ window.BrixI18N = (function () {
     'wx.clear': 'Clear',
     'wx.gloomy': 'Gloomy',
     'death.frozen': 'YOU FROZE TO DEATH',
+    /* ✅ v0.9.6: death by hunger and thirst */
+    'death.starved': 'YOU DIED OF HUNGER AND THIRST',
     /* ✅ v0.4.44: death by falling */
     'death.fall': 'YOU FELL TO YOUR DEATH',
     /* ✅ v0.4.44: furnace menu */

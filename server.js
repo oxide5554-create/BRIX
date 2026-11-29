@@ -1816,8 +1816,24 @@ function maxBuildHp(ty) {
   if (ty === 'ch') return 25;
   /* ✅ v0.4.44: ЛЕСТНИЦА — 250 хп (просьба игрока), печка — как постройки */
   if (ty === 'ld') return 250;
+  /* ✅ v0.9.8: ВЕРСТАК — крепкий станок 250 хп */
+  if (ty === 'wb') return 250;
   return (ty === 'f') ? 350 : 300;   // фундамент 350, остальные постройки 300
 }
+
+/* ============================================================
+   ✅ v0.9.8 ВЕРСТАК — предметы, которые НУЖНО ИЗУЧИТЬ, чтобы крафтить.
+   ЕДИНЫЙ источник правды для сервера (валидация 'wbres'); клиент
+   держит ту же таблицу с ценами в js/game/workbench.js (TREE).
+   Кирка/топор/шприц/револьвер/револьвер-карабин/дробовик/томпсон/
+   калаш/С4/патрон дробовика/патрон калаша/пистолетные патроны/
+   булава/труба/пружина — у каждого своя ветка и своя цена
+   ============================================================ */
+const WB_RESEARCH_IDS = new Set([
+  'ironPickaxe', 'ironAxe', 'syringe', 'revolver', 'rev3x', 'shotgun',
+  'thompson', 'rifleAk', 'c4', 'shotgunShell', 'rifleBullet', 'ammoPistol',
+  'mace', 'pipe', 'spring'
+]);
 const BUILD_DMG = { axe: 0.2, pickaxe: 0.25, ironPickaxe: 0.5, ironAxe: 1 / 3,
   /* ✅ v0.4.44 булава ЛОМАЕТ ПОСТРОЙКИ (просьба игрока «почему булава не
      может ломать постройки и бочки»): 30 хп за удар — стена/потолок (300)
@@ -1860,7 +1876,37 @@ function publicBuild(b) {
     out.cont = b.cont || {};
     out.on = b.on ? 1 : 0;
   }
+  /* ✅ v0.9.8 ВЕРСТАК: координаты/поворот (содержимого нет — изучения
+     живут в players.json по BRIX-ID, не в объекте) */
+  if (b.ty === 'wb') {
+    out.x = b.x; out.z = b.z; out.y = b.y;
+    if (b.rot !== undefined) out.rot = b.rot;
+    out.own = b.own || '';
+  }
   return out;
+}
+
+/* ============================================================
+   ✅ v0.9.4 ЗАПРЕТ СТРОИТЕЛЬСТВА НА ЛОКАЦИЯХ (город «МИРНЫЙ»,
+   амбары) — серверная проверка в пару к клиенту (building.js
+   inNoBuildZone). Клиент запрещает с запасом +2 м, сервер — по
+   точным границам (честному клиенту deny не прилетит, читерский
+   план отбивается здесь). Амбар 19×15 с поворотом кратно 90° →
+   его AABB всегда 19×15 или 15×19 — проверяем ОБЕ ориентации,
+   покрываем все 4 поворота. Город 66×70 → аналогично 66×70/70×66
+   ============================================================ */
+function inNoBuildZoneSrv(x, z) {
+  const cp = brixCityPad();
+  if (cp) {
+    const dx = Math.abs(x - cp.x), dz = Math.abs(z - cp.z);
+    if ((dx < 66 && dz < 70) || (dx < 70 && dz < 66)) return true;
+  }
+  const pads = brixBarnPads();
+  for (let i = 0; i < pads.length; i++) {
+    const dx = Math.abs(x - pads[i].x), dz = Math.abs(z - pads[i].z);
+    if ((dx < 19 && dz < 15) || (dx < 15 && dz < 19)) return true;
+  }
+  return false;
 }
 
 /** АВТОРИТЕТНАЯ установка постройки. Возвращает {b} или строку-причину отказа.
@@ -1913,6 +1959,8 @@ function applyPlace(p, msg) {
     const key = gx + ',' + gz;
     const cell = buildCell.get(key);
     if (cell && cell.f) return 'busy';
+    /* ✅ v0.9.4: на локациях (город, амбары) фундаменты ставить нельзя */
+    if (inNoBuildZoneSrv(gx * CELL, gz * CELL)) return 'zone';
     // высоту палубы даёт клиент (рельеф детерминированный и одинаков у всех);
     // соседние фундаменты клиент уже сам «примагнитил» по высоте соседа
     const top = Math.max(-20, Math.min(300, Number(msg.top) || 0));
@@ -2743,6 +2791,9 @@ server.on('upgrade', (req, sock) => {
           biomes: REALM === 'brixwipe' ? 1 : undefined,
           /* ✅ v0.5.22: уровень/опыт — АВТОРИТЕТ СЕРВЕРА (players.json) */
           lvl: p.lvl || 1, xp: p.xp || 0,
+          /* ✅ v0.9.8 ВЕРСТАК: изученные ЭТИМ игроком предметы
+             (players.json по BRIX-ID) — для запрета крафта и дерева */
+          wbres: ((p.aid && playerSaves.get(p.aid) && playerSaves.get(p.aid).wbres) || []).slice(),
           /* ✅ v0.4.29: папка сервера в welcome — если версии не совпали,
              клиент покажет в баннере, из какой папки сервер работает,
              и игрок сразу увидит, что заменил server.js не там */
@@ -3088,6 +3139,11 @@ server.on('upgrade', (req, sock) => {
           if (!Number.isFinite(chx) || !Number.isFinite(chz) || !Number.isFinite(chy) ||
               Math.abs(chx) > 5000 || Math.abs(chz) > 5000 || chy < -50 || chy > 500) break;
           if (dist2(p.state.x, p.state.z, chx, chz) > 36) break;   // дальше 6 м — не верим
+          /* ✅ v0.9.4: на локациях (город, амбары) сундуки ставить нельзя */
+          if (inNoBuildZoneSrv(chx, chz)) {
+            p.send({ t: 'bdeny', tid: msg.tid, why: 'zone' });
+            break;
+          }
           /* рядом (1.2 м) не должно стоять другого сундука */
           let clash = false;
           worldObjs.builds.forEach((b) => {
@@ -3202,6 +3258,11 @@ server.on('upgrade', (req, sock) => {
             if (dx * dx + dz * dz < 1.44) clashF = true;
           });
           if (clashF) { p.send({ t: 'bdeny', tid: msg.tid, why: 'clash' }); break; }
+          /* ✅ v0.9.4: на локациях (город, амбары) печки ставить нельзя */
+          if (inNoBuildZoneSrv(fux, fuz)) {
+            p.send({ t: 'bdeny', tid: msg.tid, why: 'zone' });
+            break;
+          }
           /* на фундаменте — высоту берём ИЗ серверного фундамента,
              на потолке/земле — верим клиенту (рельеф детерминированный) */
           let fuy2 = fuy;
@@ -3219,6 +3280,73 @@ server.on('upgrade', (req, sock) => {
           markDirty();
           console.log('[objs] ' + p.name + ' поставил печку ' + fuRec.id +
             ' (' + fuRec.x.toFixed(1) + ', ' + fuRec.z.toFixed(1) + ')');
+          break;
+        }
+        /* ============================================================
+           ✅ v0.9.8 ВЕРСТАК (ty 'wb') — свободная постройка как сундук/
+           печка (wbplace). Модель — workbench.glb. Кнопка ИЗУЧЕНИЙ —
+           отдельный канал 'wbres' (ниже): список изученного хранится
+           в players.json по BRIX-ID, переживает выход и виден только
+           самому игроку
+           ============================================================ */
+        case 'wbplace': {
+          if (!p.state) break;
+          const wbx = Number(msg.x), wbz = Number(msg.z), wby = Number(msg.y);
+          if (!Number.isFinite(wbx) || !Number.isFinite(wbz) || !Number.isFinite(wby) ||
+              Math.abs(wbx) > 5000 || Math.abs(wbz) > 5000 || wby < -50 || wby > 500) break;
+          if (dist2(p.state.x, p.state.z, wbx, wbz) > 36) break;   // дальше 6 м — не верим
+          /* на локациях (город, амбары) верстаки ставить нельзя — как сундуки */
+          if (inNoBuildZoneSrv(wbx, wbz)) {
+            p.send({ t: 'bdeny', tid: msg.tid, why: 'zone' });
+            break;
+          }
+          /* рядом (2 м) не должно стоять другого верстака */
+          let clashW = false;
+          worldObjs.builds.forEach((b) => {
+            if (b.ty !== 'wb') return;
+            const dx = b.x - wbx, dz = b.z - wbz;
+            if (dx * dx + dz * dz < 4.0) clashW = true;
+          });
+          if (clashW) { p.send({ t: 'bdeny', tid: msg.tid, why: 'clash' }); break; }
+          let wby2 = wby;
+          const wbCell = buildCell.get(Math.floor(wbx / CELL) + ',' + Math.floor(wbz / CELL));
+          const wbFTop = (wbCell && wbCell.f && Number.isFinite(wbCell.f.top)) ? wbCell.f.top : null;
+          if (wbFTop !== null && Math.abs(wby - wbFTop) < 1.0) {
+            wby2 = wbFTop;                                        // стоит НА палубе
+          }
+          const wbRec = { id: 'b' + (++buildSeq), ty: 'wb',
+            x: Math.round(wbx * 100) / 100, z: Math.round(wbz * 100) / 100,
+            y: Math.round(wby2 * 100) / 100,
+            rot: Math.round((Number(msg.rot) || 0) * 100) / 100,
+            by: p.name, at: Date.now(), own: p.aid || ('n:' + p.name) };
+          worldObjs.builds.push(wbRec);
+          broadcast({ t: 'bnew', pid: p.id, b: publicBuild(wbRec) }, null);
+          markDirty();
+          console.log('[objs] ' + p.name + ' поставил верстак ' + wbRec.id +
+            ' (' + wbRec.x.toFixed(1) + ', ' + wbRec.z.toFixed(1) + ')');
+          break;
+        }
+        /* ✅ v0.9.8 ИЗУЧЕНИЕ на верстаке: клиент потратил металлолом и
+           просит записать предмет в изученные. Сервер хранит список в
+           players.json по BRIX-ID (wbres: [id...]) — переживает выход,
+           валидирует id по списку верстака и не принимает дубли */
+        case 'wbres': {
+          if (!p.aid) { p.send({ t: 'wbresdeny', id: msg.id, why: 'aid' }); break; }
+          const rid = String(msg.id || '');
+          if (!WB_RESEARCH_IDS.has(rid)) {
+            p.send({ t: 'wbresdeny', id: rid, why: 'unknown' });
+            break;
+          }
+          let recW = playerSaves.get(p.aid);
+          if (!recW) { recW = { at: Date.now() }; playerSaves.set(p.aid, recW); }
+          if (!Array.isArray(recW.wbres)) recW.wbres = [];
+          if (!recW.wbres.includes(rid)) {
+            recW.wbres.push(rid);
+            playersDirty = true;
+            console.log('[wb] ' + p.name + ' изучил «' + rid + '» на верстаке (всего: ' +
+              recW.wbres.length + ')');
+          }
+          p.send({ t: 'wbresok', id: rid, list: recW.wbres.slice() });
           break;
         }
         case 'futog': {
