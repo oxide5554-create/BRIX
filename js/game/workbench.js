@@ -1,15 +1,36 @@
 // ============================================================
 //  brix • js/game/workbench.js
-//  ✅ v0.9.8 ВЕРСТАК — дерево технологий (по референсу игрока:
-//  плитки с замками, провода-ветки, панель справа, валюта —
-//  МЕТАЛЛОЛОМ). F по прицелу на верстак (building.workbenchAim)
-//  открывает это окно. НЕ ИЗУЧЕННЫЙ предмет НЕЛЬЗЯ скрафтить,
-//  даже если есть все ресурсы (проверка в craft.js canCraftCount).
-//  Изучения хранятся: сервер (players.json по BRIX-ID) + локально.
-//  У каждого предмета СВОЯ ВЕТКА и СВОЯ ЦЕНА:
-//    кирка · топор · шприц · револьвер · револьвер-карабин ·
-//    дробовик · томпсон · калаш · С4 · патрон дробовика ·
-//    патрон калаша · пистолетные патроны · булава · труба · пружина
+//  ✅ v0.9.9 ВЕРСТАК — дерево технологий ПЕРЕПИСАНО ПО РЕФЕРЕНСУ
+//  ИГРОКА (Qwen_html_20261128.html, «Rust Workbench — Tech Tree»):
+//  · плитки 116×116 на общем полотне 2100×1150, СТАТУСЫ как в
+//    референсе: изучено — ЗЕЛЁНАЯ плитка, не изучено — тёмная с
+//    ЗАМКОМ и серой иконкой, выбранная — белая рамка с подсветкой;
+//  · ПРОВОДА-ЛИНИИ SVG от родителя к предмету (серые → зелёные,
+//    когда оба конца изучены) — в старой версии веток почти не было
+//    и линии не рисовались;
+//  · МЕХАНИКА ИЗУЧЕНИЯ ЦЕПОЧКОЙ как в референсе: «ИЗУЧИТЬ» покупает
+//    ВЕСЬ путь от корня (Предмет + Ветка = ИТОГО), родительский
+//    гейт «сначала изучи предыдущий» убран — как в референсе;
+//  · ВЕСЬ ТЕКСТ НА РУССКОМ (панель, кнопки, подсказки, тосты) —
+//    переключение lang больше не ломает окно;
+//  · валюта — НАША ИКОНКА assets/icons/scrap.png вместо смайла ⚙️;
+//  · hover-подпись под плиткой: «Название · цена» (как в референсе);
+//  · зум-кнопки +/− и строка подсказки снизу (как в референсе);
+//  · ✅ ФИКС КРАША «Cannot read properties of undefined (reading
+//    'id')» (workbench.js:390): select() считал chain[0].id у УЖЕ
+//    изученного предмета (цепочка пуста → undefined). Из-за краша
+//    после каждого изучения панель/плитки не перерисовывались и
+//    выглядело так, будто предметы «снова закрылись». Теперь пустая
+//    цепочка обрабатывается: ИТОГО = цена предмета, кнопка «ИЗУЧЕНО»;
+//  · ✅ wbresok больше не выкидывает исключение и аккуратно
+//    перерисовывает панель; welcome МЕРЖИТ локальные изучения с
+//    серверными (сервер — авторитет, но пустой локальный список не
+//    затирает то, что сервер ещё не видел);
+//  · ✅ слушаем и 'wbresden', и 'wbresdeny' (сервер отвечал
+//    'wbresdeny' — отказ не показывался игроку);
+//  · изучения хранятся: сервер (players.json по BRIX-ID) + локально.
+//  Гейт крафта прежний: НЕ изученный предмет КРАФТИТЬ НЕЛЬЗЯ
+//  (canCraft проверяется в craft.js). API модуля не менялось.
 //  ============================================================
 window.BrixWorkbench = (function () {
   'use strict';
@@ -17,84 +38,66 @@ window.BrixWorkbench = (function () {
   /* ================= ДАННЫЕ ДЕРЕВА =================
      id — id РЕЦЕПТА из craft.js (гейт крафта) и сервера
      (WB_RESEARCH_IDS в server.js — списки должны совпадать!)
-     cost — цена изучения в металлоломе (⚙) */
+     p — родитель в дереве (провод рисуется от него), x/y — плитка
+     на полотне (координаты как в референсе: ряды 40/225/410/595/780/965)
+     cost — цена изучения в металлоломе */
   var TREE = [
-    // --- ИНСТРУМЕНТЫ ---
-    { id: 'ironPickaxe', name: 'Железная кирка', nameEn: 'Iron Pickaxe', cat: 'tool',
-      icon: 'assets/icons/pickaxe.png', cost: 25, p: null, x: 40, y: 60,
-      desc: 'Быстро крошит камень, железо и серу. Каменная кирка отдыхает.',
-      descEn: 'Quickly mines stone, iron and sulfur.' },
-    { id: 'ironAxe', name: 'Железный топор', nameEn: 'Iron Axe', cat: 'tool',
-      icon: 'assets/icons/iron_axe.png', cost: 25, p: null, x: 40, y: 250,
-      desc: 'В два раза больше древесины с каждого удара по дереву.',
-      descEn: 'Twice the wood per chop.' },
-    // --- МЕДИЦИНА ---
-    { id: 'syringe', name: 'Шприц', nameEn: 'Medical Syringe', cat: 'tool',
-      icon: 'assets/icons/syringe.png', cost: 20, p: null, x: 250, y: 60,
-      desc: '+40 ХП за укол. Игла и корпус из металлолома и метал фрагментов.',
-      descEn: '+40 HP per shot. Crafted from scrap and metal fragments.' },
-    // --- ОРУЖИЕ ---
-    { id: 'revolver', name: 'Револьвер', nameEn: 'Revolver', cat: 'weapon',
-      icon: 'assets/icons/revolver.png', cost: 30, p: null, x: 460, y: 60,
-      desc: 'Шесть патронов, надёжный спутник новичка. База для карабина.',
-      descEn: 'Six shots, reliable starter gun. Base for the carbine.' },
-    { id: 'rev3x', name: 'Револьвер-карабин 3×', nameEn: 'Scoped Revolver 3×', cat: 'weapon',
-      icon: 'assets/icons/revolver3x.png', cost: 75, p: 'revolver', x: 460, y: 250,
-      desc: 'Переделка револьвера: длинный ствол и оптика 3×. Сначала изучи револьвер.',
-      descEn: 'Revolver with a long barrel and 3× scope. Research revolver first.' },
-    { id: 'shotgun', name: 'Дробовик', nameEn: 'Shotgun', cat: 'weapon',
-      icon: 'assets/icons/shotgun.png', cost: 50, p: null, x: 460, y: 440,
-      desc: 'Дробь в упор решает. Две трубы, пружина и метал.',
-      descEn: 'Buckshot up close wins fights. Pipes, a spring and metal.' },
-    { id: 'thompson', name: 'Томпсон', nameEn: 'Thompson', cat: 'weapon',
-      icon: 'assets/icons/thompson.png', cost: 75, p: null, x: 460, y: 630,
-      desc: 'Скорострельный пистолет-пулемёт. Патроны — винтовочные.',
-      descEn: 'Fast-firing SMG. Uses rifle bullets.' },
-    { id: 'rifleAk', name: 'Калаш', nameEn: 'AK Rifle', cat: 'weapon',
-      icon: 'assets/icons/rifle_ak.png', cost: 100, p: null, x: 460, y: 820,
-      desc: 'Главная винтовка: труба, корпус АК, пружины и много металлолома.',
-      descEn: 'The main rifle: pipe, rifle body, springs and lots of scrap.' },
-    // --- ВЗРЫВЧАТКА И БОЕПРИПАСЫ ---
-    { id: 'c4', name: 'С4', nameEn: 'C4', cat: 'ammo',
-      icon: 'assets/icons/c4.png', cost: 125, p: null, x: 670, y: 60,
-      desc: 'Заряд для чужих стен: 100 пороха, скрап и метал. Взрыв — 400 хп постройкам.',
-      descEn: 'Wall charge: 100 gunpowder, scrap and metal. 400 building damage.' },
-    { id: 'shotgunShell', name: 'Патрон дробовика', nameEn: 'Shotgun Shell', cat: 'ammo',
-      icon: 'assets/icons/shotgun_shell.png', cost: 15, p: null, x: 670, y: 250,
-      desc: '4 пороха + 6 метал фрагментов → 2 патрона. Без изучения дробовик беззащитен.',
-      descEn: '4 gunpowder + 6 fragments → 2 shells.' },
-    { id: 'rifleBullet', name: 'Патрон калаша', nameEn: 'Rifle Bullet', cat: 'ammo',
-      icon: 'assets/icons/rifle_bullet.png', cost: 20, p: null, x: 670, y: 440,
-      desc: '10 пороха + 8 фрагментов → 12 патронов. Для калаша и томпсона.',
-      descEn: '10 gunpowder + 8 fragments → 12 bullets. AK and Thompson ammo.' },
-    { id: 'ammoPistol', name: 'Патроны (пистолетные)', nameEn: 'Pistol Ammo', cat: 'ammo',
-      icon: 'assets/icons/ammo_pistol.png', cost: 15, p: null, x: 670, y: 630,
-      desc: '12 пороха + 4 фрагмента → 24 патрона. Для револьвера и карабина.',
-      descEn: '12 gunpowder + 4 fragments → 24 rounds. Revolver and carbine ammo.' },
-    // --- КОМПОНЕНТЫ / БЛИЖНИЙ БОЙ ---
-    { id: 'pipe', name: 'Труба', nameEn: 'Pipe', cat: 'comp',
-      icon: 'assets/icons/pipe.png', cost: 10, p: null, x: 880, y: 60,
-      desc: 'Основа любого ствола: калаш, томпсон, дробовик и карабин без неё никак.',
-      descEn: 'The base of every barrel: AK, Thompson, shotgun and carbine need it.' },
-    { id: 'spring', name: 'Пружина', nameEn: 'Spring', cat: 'comp',
-      icon: 'assets/icons/spring.png', cost: 10, p: null, x: 880, y: 250,
-      desc: 'УСМ и затвор: нужна калашу, томпсону, дробовику и оптике карабина.',
-      descEn: 'Trigger and bolt springs for AK, Thompson, shotgun and the scope.' },
-    { id: 'mace', name: 'Булава', nameEn: 'Mace', cat: 'comp',
-      icon: 'assets/icons/mace.png', cost: 25, p: null, x: 880, y: 440,
-      desc: 'Тяжёлая, ОДНОУДАРНАЯ в голову (97). Ломает постройки по 30 хп.',
-      descEn: 'Heavy ONE-SHOT head hit (97). Deals 30 to buildings.' }
+    // --- ВЕТКА 1: ИНСТРУМЕНТЫ И МЕДИЦИНА (кирка → топор → шприц) ---
+    { id: 'ironPickaxe', name: 'Железная кирка', cat: 'tool',
+      icon: 'assets/icons/pickaxe.png', cost: 25, p: null, x: 110, y: 40,
+      desc: 'Быстро крошит камень, железо и серу. Каменная кирка отдыхает.' },
+    { id: 'ironAxe', name: 'Железный топор', cat: 'tool',
+      icon: 'assets/icons/iron_axe.png', cost: 25, p: 'ironPickaxe', x: 260, y: 225,
+      desc: 'В два раза больше древесины с каждого удара по дереву.' },
+    { id: 'syringe', name: 'Шприц', cat: 'tool',
+      icon: 'assets/icons/syringe.png', cost: 20, p: 'ironAxe', x: 410, y: 410,
+      desc: '+40 ХП за укол. Игла и корпус из металлолома и метал фрагментов.' },
+
+    // --- ВЕТКА 2: КОМПОНЕНТЫ И БЛИЖНИЙ БОЙ (труба → пружина → булава) ---
+    { id: 'pipe', name: 'Труба', cat: 'comp',
+      icon: 'assets/icons/pipe.png', cost: 10, p: null, x: 110, y: 595,
+      desc: 'Основа любого ствола: калаш, томпсон, дробовик и карабин без неё никак.' },
+    { id: 'spring', name: 'Пружина', cat: 'comp',
+      icon: 'assets/icons/spring.png', cost: 10, p: 'pipe', x: 260, y: 780,
+      desc: 'УСМ и затвор: нужна калашу, томпсону, дробовику и оптике карабина.' },
+    { id: 'mace', name: 'Булава', cat: 'comp',
+      icon: 'assets/icons/mace.png', cost: 25, p: 'spring', x: 410, y: 965,
+      desc: 'Тяжёлая, ОДНОУДАРНАЯ в голову (97). Ломает постройки по 30 хп.' },
+
+    // --- ВЕТКА 3: ОРУЖИЕ (револьвер → карабин → дробовик → томпсон → калаш) ---
+    { id: 'revolver', name: 'Револьвер', cat: 'weapon',
+      icon: 'assets/icons/revolver.png', cost: 30, p: null, x: 880, y: 40,
+      desc: 'Шесть патронов, надёжный спутник новичка. База для карабина.' },
+    { id: 'rev3x', name: 'Револьвер-карабин 3×', cat: 'weapon',
+      icon: 'assets/icons/revolver3x.png', cost: 75, p: 'revolver', x: 1030, y: 225,
+      desc: 'Переделка револьвера: длинный ствол и оптика 3×.' },
+    { id: 'shotgun', name: 'Дробовик', cat: 'weapon',
+      icon: 'assets/icons/shotgun.png', cost: 50, p: 'rev3x', x: 1180, y: 410,
+      desc: 'Дробь в упор решает. Две трубы, пружина и метал.' },
+    { id: 'thompson', name: 'Томпсон', cat: 'weapon',
+      icon: 'assets/icons/thompson.png', cost: 75, p: 'shotgun', x: 1330, y: 595,
+      desc: 'Скорострельный пистолет-пулемёт. Патроны — винтовочные.' },
+    { id: 'rifleAk', name: 'Калаш', cat: 'weapon',
+      icon: 'assets/icons/rifle_ak.png', cost: 100, p: 'thompson', x: 1480, y: 780,
+      desc: 'Главная винтовка: труба, корпус АК, пружины и много металлолома.' },
+
+    // --- ВЕТКА 4: БОЕПРИПАСЫ И ВЗРЫВЧАТКА (от своих стволов) ---
+    { id: 'ammoPistol', name: 'Патроны (пистолетные)', cat: 'ammo',
+      icon: 'assets/icons/ammo_pistol.png', cost: 15, p: 'revolver', x: 1780, y: 225,
+      desc: '12 пороха + 4 фрагмента → 24 патрона. Для револьвера и карабина.' },
+    { id: 'shotgunShell', name: 'Патрон дробовика', cat: 'ammo',
+      icon: 'assets/icons/shotgun_shell.png', cost: 15, p: 'shotgun', x: 1780, y: 410,
+      desc: '4 пороха + 6 метал фрагментов → 2 патрона. Без изучения дробовик беззащитен.' },
+    { id: 'rifleBullet', name: 'Патрон калаша', cat: 'ammo',
+      icon: 'assets/icons/rifle_bullet.png', cost: 20, p: 'thompson', x: 1780, y: 595,
+      desc: '10 пороха + 8 фрагментов → 12 патронов. Для калаша и томпсона.' },
+    { id: 'c4', name: 'С4', cat: 'ammo',
+      icon: 'assets/icons/c4.png', cost: 125, p: 'rifleAk', x: 1930, y: 780,
+      desc: 'Заряд для чужих стен: 100 пороха, скрап и метал. Взрыв — 400 хп постройкам.' }
   ];
 
-  var CAT_TITLES = {
-    tool: ['ИНСТРУМЕНТЫ И МЕДИЦИНА', 'TOOLS & MEDICAL'],
-    weapon: ['ОРУЖИЕ', 'WEAPONS'],
-    ammo: ['ВЗРЫВЧАТКА И БОЕПРИПАСЫ', 'EXPLOSIVES & AMMO'],
-    comp: ['КОМПОНЕНТЫ', 'COMPONENTS']
-  };
-  var CAT_X = { tool: 40, weapon: 460, ammo: 670, comp: 880 };
-  var T = 116;                       // размер плитки (как на референсе)
-  var WORLD_W = 1080, WORLD_H = 1020;
+  var T = 116;                       // размер плитки (как в референсе)
+  var WORLD_W = 2100, WORLD_H = 1150;
 
   /* ---------- состояние изучений ---------- */
   function researched() {
@@ -124,25 +127,13 @@ window.BrixWorkbench = (function () {
   }
 
   /* ---------- сервисные ---------- */
-  function lang() { return window.BrixState ? BrixState.data.lang : 'ru'; }
-  function ru(en) { return lang() === 'en' ? en : arguments[1]; }
+  function assetURL(u) {
+    return window.BrixAsset ? BrixAsset(u) : u;
+  }
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
-  }
-  function itemDef(id) {
-    return (window.BrixItems && BrixItems[id]) ||
-      { id: id, name: id, nameEn: id, icon: '' };
-  }
-  /** иконка узла: у рецепта ammoPistol выход — предмет 'ammo' */
-  function nodeIcon(n) {
-    var d = itemDef(n.id === 'ammoPistol' ? 'ammo' : n.id);
-    return d.icon || n.icon || '';
-  }
-  function nodeName(n) {
-    var d = itemDef(n.id === 'ammoPistol' ? 'ammo' : n.id);
-    return lang() === 'en' ? (d.nameEn || d.name) : d.name;
   }
   function scrapCount() {
     /* countItem живёт на ЭКЗЕМПЛЯРЕ инвентаря (BrixInventory.get()), не на модуле */
@@ -156,64 +147,116 @@ window.BrixWorkbench = (function () {
     try { if (window.BrixHud) BrixHud.toast(msg, secs || 4); } catch (e) {}
   }
   var LOCK = '<svg viewBox="0 0 24 24" fill="#fff"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5zm-3 8V7a3 3 0 1 1 6 0v3H9zm3 4a1.7 1.7 0 0 1 1 3.1V19a1 1 0 1 1-2 0v-1.9a1.7 1.7 0 0 1 1-3.1z"/></svg>';
+  /* ✅ НАША иконка металлолома (вместо смайла ⚙️) */
+  var SCRAP_ICON = assetURL('assets/icons/scrap.png');
+  function scrapImg(size) {
+    return '<img src="' + esc(SCRAP_ICON) + '" alt="" draggable="false" style="width:' +
+      size + 'px;height:' + size + 'px;object-fit:contain;vertical-align:-3px;margin:0 3px;">';
+  }
+
+  /* ---------- стили окна (один раз; палитра из референса) ---------- */
+  var CSS =
+    '#brixWorkbench{font-family:Oswald,\'Roboto Condensed\',Arial,sans-serif;}' +
+    '#bwbViewport{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none;}' +
+    '#bwbViewport.drag{cursor:grabbing;}' +
+    '#bwbWorld{position:absolute;left:0;top:0;transform-origin:0 0;}' +
+    '.bwb-wire{fill:none;stroke:#7d7d7d;stroke-width:3;opacity:.85;transition:stroke .35s;}' +
+    '.bwb-wire.on{stroke:#97a64c;opacity:1;}' +
+    '.bwb-node{position:absolute;width:' + T + 'px;height:' + T + 'px;border:2px solid #2f2f2f;' +
+      'background:#101010;cursor:pointer;transition:filter .12s,border-color .12s;box-sizing:border-box;}' +
+    '.bwb-node:hover{filter:brightness(1.15);}' +
+    '.bwb-node.st-unlocked{background:#5b6136;border-color:#87905a;}' +
+    '.bwb-node.st-locked{background:#494d2d;border-color:#565b33;}' +
+    '.bwb-node.st-locked .bwb-ic{filter:grayscale(.55) brightness(.55);}' +
+    '.bwb-node.sel{border-color:#f0f0dc!important;box-shadow:0 0 12px rgba(240,240,200,.3);}' +
+    '.bwb-ic{width:100%;height:100%;display:flex;align-items:center;justify-content:center;pointer-events:none;}' +
+    '.bwb-ic img{width:86px;height:86px;object-fit:contain;' +
+      'filter:drop-shadow(0 5px 6px rgba(0,0,0,.55));pointer-events:none;}' +
+    '.bwb-lockmask{position:absolute;inset:0;display:none;align-items:center;justify-content:center;' +
+      'background:rgba(12,12,9,.42);pointer-events:none;}' +
+    '.bwb-node.st-locked .bwb-lockmask{display:flex;}' +
+    '.bwb-lockmask svg{width:34px;height:34px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.8));opacity:.95;}' +
+    '.bwb-tag{position:absolute;top:calc(100% + 7px);left:50%;transform:translateX(-50%);' +
+      'display:none;background:rgba(0,0,0,.88);color:#eee;font-size:12px;padding:3px 9px;' +
+      'white-space:nowrap;z-index:9;border:1px solid #333;pointer-events:none;}' +
+    '.bwb-node:hover .bwb-tag{display:block;}' +
+    '@keyframes bwbPop{0%{box-shadow:0 0 0 0 rgba(200,225,130,.9);}' +
+      '100%{box-shadow:0 0 0 16px rgba(200,225,130,0);}}' +
+    '.bwb-node.just{animation:bwbPop .6s ease-out;}' +
+    '.bwb-zoomers{position:absolute;right:14px;bottom:14px;z-index:5;display:flex;' +
+      'flex-direction:column;gap:6px;}' +
+    '.bwb-zoomers button{width:36px;height:36px;background:rgba(15,15,15,.85);color:#ddd;' +
+      'border:1px solid #3a3a3a;font-size:18px;cursor:pointer;font-family:inherit;}' +
+    '.bwb-zoomers button:hover{background:#2a2a2a;}';
 
   /* ---------- DOM окна ---------- */
   var root = null, world = null, svg = null, sel = null;
-  var view = { x: 0, y: 0, z: 1 };
+  var view = { x: 20, y: 30, z: 1 };
+  var justTimers = {};
 
   function ensure() {
     if (root) return root;
+    var st = document.createElement('style');
+    st.id = 'bwbStyle';
+    st.textContent = CSS;
+    document.head.appendChild(st);
+
     root = document.createElement('div');
     root.id = 'brixWorkbench';
     root.className = 'hidden';
     root.style.cssText =
       'position:fixed;inset:0;z-index:66;background:rgba(8,8,7,0.9);' +
-      'font-family:Oswald,sans-serif;color:#d8d5c8;user-select:none;';
+      'color:#d8d5c8;user-select:none;-webkit-user-select:none;';
     root.innerHTML =
-      '<div style="position:absolute;top:14px;left:18px;display:flex;gap:10px;align-items:center;">' +
-        '<span class="font-h" style="font-size:18px;letter-spacing:.14em;color:#e2572b;">' +
-        ru('ВЕРСТАК', 'WORKBENCH') + '</span>' +
-        '<span style="opacity:.6;font-size:12px;">' +
-        ru('F в мире — открыть · ESC — закрыть', 'F in world — open · ESC — close') + '</span>' +
+      '<div style="position:absolute;top:14px;left:18px;display:flex;gap:10px;align-items:center;z-index:5;">' +
+        '<span class="font-h" style="font-size:18px;letter-spacing:.14em;color:#e2572b;">ВЕРСТАК</span>' +
+        '<span style="opacity:.6;font-size:12px;">ДЕРЕВО ТЕХНОЛОГИЙ · ESC — закрыть</span>' +
       '</div>' +
-      '<div id="bwbHud" style="position:absolute;top:14px;right:64px;display:flex;gap:8px;align-items:center;' +
-        'background:rgba(10,10,10,.82);border:1px solid #3a352c;padding:6px 12px;">' +
-        '<span style="font-size:16px;">⚙️</span>' +
-        '<span id="bwbScrap" style="font-size:16px;font-weight:700;color:#e8e4c9;">0</span>' +
-        '<span style="font-size:11px;opacity:.65;letter-spacing:.1em;">' +
-        ru('МЕТАЛЛОЛОМ', 'SCRAP') + '</span>' +
+      '<div style="position:absolute;top:14px;right:64px;display:flex;gap:8px;align-items:center;' +
+        'background:rgba(10,10,10,.82);border:1px solid #3a352c;padding:6px 12px;z-index:5;">' +
+        '<img src="' + esc(SCRAP_ICON) + '" alt="" draggable="false" style="width:22px;height:22px;object-fit:contain;">' +
+        '<span id="bwbScrap" style="font-size:17px;font-weight:700;color:#e8e4c9;min-width:40px;">0</span>' +
+        '<span style="font-size:11px;opacity:.65;letter-spacing:.1em;">МЕТАЛЛОЛОМ</span>' +
       '</div>' +
       '<button id="bwbClose" class="font-h" style="position:absolute;top:12px;right:14px;' +
-        'width:30px;height:30px;background:#3c362c;border:1px solid #565040;color:#f2e8cf;' +
-        'font-size:15px;cursor:pointer;">✕</button>' +
-      '<div id="bwbViewport" style="position:absolute;inset:0;overflow:hidden;cursor:grab;">' +
-        '<div id="bwbWorld" style="position:absolute;left:0;top:0;width:' + WORLD_W + 'px;height:' +
-        WORLD_H + 'px;transform-origin:0 0;"></div>' +
-      '</div>' +
-      '<div id="bwbPanel" style="position:absolute;top:0;right:-380px;width:360px;height:100%;' +
-        'background:rgba(19,18,16,.97);border-left:2px solid #000;box-shadow:-12px 0 30px rgba(0,0,0,.6);' +
-        'display:flex;flex-direction:column;padding:18px 20px;transition:right .2s ease;z-index:2;">' +
-        '<div style="display:flex;gap:12px;align-items:center;margin-top:26px;">' +
-          '<div id="bwbPIcon" style="width:64px;height:64px;flex:none;display:flex;' +
+        'width:30px;height:30px;background:#3c3f3a;border:1px solid #565040;color:#fff;' +
+        'font-size:13px;cursor:pointer;z-index:7;">✕</button>' +
+      '<div id="bwbViewport"><div id="bwbWorld" style="width:' + WORLD_W + 'px;height:' +
+        WORLD_H + 'px;"></div></div>' +
+      '<div id="bwbHint" style="position:absolute;bottom:12px;left:50%;transform:translateX(-50%);' +
+        'z-index:5;background:rgba(0,0,0,.6);color:#bbb;font-size:12px;padding:6px 14px;' +
+        'border:1px solid #2b2b2b;">ЛКМ по предмету — инфо · тяни фон — прокрутка · колесо — масштаб</div>' +
+      '<div class="bwb-zoomers"><button id="bwbZin" title="Приблизить">+</button>' +
+        '<button id="bwbZout" title="Отдалить">−</button></div>' +
+      '<div id="bwbPanel" style="position:absolute;top:0;right:-360px;width:340px;height:100%;' +
+        'background:rgba(19,20,21,.96);border-left:1px solid #000;box-shadow:-12px 0 30px rgba(0,0,0,.5);' +
+        'display:flex;flex-direction:column;padding:16px 18px 18px;transition:right .22s ease;z-index:6;color:#d8d8d8;">' +
+        '<button id="bwbPClose" class="font-h" style="align-self:flex-end;background:none;border:none;' +
+          'color:#cfcfcf;font-family:inherit;font-weight:700;font-size:14px;letter-spacing:1px;' +
+          'cursor:pointer;display:flex;gap:7px;align-items:center;">' +
+          '<span style="display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;' +
+          'background:#3c3f3a;color:#fff;font-size:12px;">✕</span> ЗАКРЫТЬ</button>' +
+        '<div style="display:flex;gap:12px;align-items:center;margin-top:22px;">' +
+          '<div id="bwbPIcon" style="width:62px;height:62px;flex:none;display:flex;' +
           'align-items:center;justify-content:center;"></div>' +
-          '<div id="bwbPName" class="font-h" style="font-size:19px;color:#f2ede0;"></div>' +
+          '<div id="bwbPName" class="font-h" style="font-size:19px;font-weight:700;color:#f2f2ea;"></div>' +
         '</div>' +
-        '<div id="bwbPDesc" style="margin-top:14px;font-size:13.5px;color:#b5b2a5;line-height:1.5;"></div>' +
-        '<div id="bwbPCraft" style="margin-top:10px;font-size:12px;color:#96928a;"></div>' +
-        '<div style="margin-top:16px;background:#0f0e0c;border:1px solid #2c2a24;padding:12px 14px;">' +
-          '<div style="font-size:11px;letter-spacing:1.5px;color:#8a867c;font-weight:700;margin-bottom:8px;">' +
-          ru('ЦЕНА ИЗУЧЕНИЯ (⚙ МЕТАЛЛОЛОМ)', 'RESEARCH COST (⚙ SCRAP)') + '</div>' +
-          '<div style="display:flex;justify-content:space-between;font-size:13.5px;padding:3px 0;color:#bdb9ac;">' +
-            '<span>' + ru('Предмет', 'Item') + '</span><b id="bwbCItem" style="color:#d3e06b;">0</b></div>' +
-          '<div style="display:flex;justify-content:space-between;font-size:13.5px;padding:3px 0;color:#bdb9ac;">' +
-            '<span>' + ru('Цепочка', 'Branch') + '</span><b id="bwbCBranch" style="color:#d3e06b;">0</b></div>' +
+        '<div id="bwbPDesc" style="margin-top:16px;font-size:13.5px;color:#b3b3b3;line-height:1.45;"></div>' +
+        '<div id="bwbPCraft" style="margin-top:12px;font-size:12.5px;color:#96968c;"></div>' +
+        '<div style="margin-top:16px;background:#0e0f10;border:1px solid #26272a;padding:12px 14px;">' +
+          '<div style="font-size:11px;letter-spacing:1.5px;color:#8a8a8a;font-weight:700;margin-bottom:9px;' +
+            'display:flex;align-items:center;gap:6px;">ЦЕНА ИЗУЧЕНИЯ · ' + scrapImg(15) + 'МЕТАЛЛОЛОМ</div>' +
+          '<div style="display:flex;justify-content:space-between;font-size:13.5px;padding:3px 0;color:#bdbdbd;">' +
+            '<span>Предмет</span><b id="bwbCItem" style="color:#d3e06b;">0</b></div>' +
+          '<div style="display:flex;justify-content:space-between;font-size:13.5px;padding:3px 0;color:#bdbdbd;">' +
+            '<span>Ветка</span><b id="bwbCBranch" style="color:#d3e06b;">0</b></div>' +
           '<div style="display:flex;justify-content:space-between;font-size:13.5px;padding:3px 0;' +
-            'border-top:1px solid #2c2a24;margin-top:6px;padding-top:8px;color:#bdb9ac;">' +
-            '<span>' + ru('ИТОГО', 'TOTAL') + '</span><b id="bwbCTotal" style="color:#d3e06b;">0</b></div>' +
+            'border-top:1px solid #26272a;margin-top:6px;padding-top:8px;color:#bdbdbd;">' +
+            '<span>Итого</span><b id="bwbCTotal" style="color:#d3e06b;">0</b></div>' +
         '</div>' +
         '<button id="bwbBtn" class="font-h" style="margin-top:auto;width:100%;padding:13px 0;border:none;' +
-          'cursor:pointer;font-size:15px;font-weight:700;letter-spacing:1.5px;' +
-          'background:#6a9a3d;color:#f0f7dd;">' + ru('ИЗУЧИТЬ', 'RESEARCH') + '</button>' +
+          'cursor:pointer;font-family:inherit;font-size:15px;font-weight:700;letter-spacing:1.5px;' +
+          'background:#6a9a3d;color:#f0f7dd;">ИЗУЧИТЬ</button>' +
       '</div>';
     document.body.appendChild(root);
 
@@ -225,13 +268,21 @@ window.BrixWorkbench = (function () {
     buildNodes();
 
     root.querySelector('#bwbClose').onclick = function () { close(); };
+    root.querySelector('#bwbPClose').onclick = function () { deselect(); };
+    root.querySelector('#bwbZin').onclick = function () {
+      zoomAt(root.clientWidth / 2, root.clientHeight / 2, 1.2);
+    };
+    root.querySelector('#bwbZout').onclick = function () {
+      zoomAt(root.clientWidth / 2, root.clientHeight / 2, 1 / 1.2);
+    };
+
+    /* перетаскивание полотна + колесо-масштаб (как в референсе) */
     var vp = root.querySelector('#bwbViewport');
-    /* перетаскивание полотна + колесо-масштаб (как на референсе) */
     var drag = null;
     vp.addEventListener('mousedown', function (e) {
-      if (e.target.closest('.bwb-node')) return;
+      if (e.target.closest('.bwb-node,#bwbPanel,.bwb-zoomers')) return;
       drag = { sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y };
-      vp.style.cursor = 'grabbing';
+      vp.classList.add('drag');
     });
     window.addEventListener('mousemove', wbMouseMove);
     window.addEventListener('mouseup', wbMouseUp);
@@ -241,17 +292,12 @@ window.BrixWorkbench = (function () {
       view.y = drag.oy + (e.clientY - drag.sy);
       applyView();
     }
-    function wbMouseUp() { drag = null; if (vp) vp.style.cursor = 'grab'; }
+    function wbMouseUp() { drag = null; if (vp) vp.classList.remove('drag'); }
     vp.addEventListener('wheel', function (e) {
       e.preventDefault();
-      var old = view.z;
-      view.z = Math.min(1.4, Math.max(0.55, view.z * (e.deltaY > 0 ? 0.92 : 1.08)));
-      var k = view.z / old;
-      var r = vp.getBoundingClientRect();
-      var mx = e.clientX - r.left, my = e.clientY - r.top;
-      view.x = mx - (mx - view.x) * k;
-      view.y = my - (my - view.y) * k;
-      applyView();
+      zoomAt(e.clientX - vp.getBoundingClientRect().left,
+             e.clientY - vp.getBoundingClientRect().top,
+             e.deltaY < 0 ? 1.12 : 1 / 1.12);
     }, { passive: false });
 
     root.querySelector('#bwbBtn').onclick = unlockSelected;
@@ -272,29 +318,28 @@ window.BrixWorkbench = (function () {
     world.style.transform =
       'translate(' + view.x + 'px,' + view.y + 'px) scale(' + view.z + ')';
   }
+  function zoomAt(mx, my, f) {
+    var s2 = Math.min(2, Math.max(0.4, view.z * f));
+    var k = s2 / view.z;
+    view.x = mx - (mx - view.x) * k;
+    view.y = my - (my - view.y) * k;
+    view.z = s2;
+    applyView();
+  }
 
-  /* ---------- плитки и провода ---------- */
+  /* ---------- плитки и ПРОВОДА (как в референсе: SVG-линии от родителя) ---------- */
   function buildNodes() {
     if (!world) return;
-    /* заголовки категорий */
-    Object.keys(CAT_X).forEach(function (cat) {
-      var cap = document.createElement('div');
-      cap.className = 'font-h';
-      cap.style.cssText = 'position:absolute;left:' + (CAT_X[cat] + 4) + 'px;top:16px;' +
-        'font-size:12px;letter-spacing:.16em;color:#8a867c;';
-      cap.textContent = lang() === 'en' ? CAT_TITLES[cat][1] : CAT_TITLES[cat][0];
-      world.appendChild(cap);
-    });
     TREE.forEach(function (n) {
-      /* провод от родителя */
+      /* провод от родителя: вниз, по «шине» на 34px выше ряда, к ребёнку */
       var p = n.p ? byId(n.p) : null;
       if (p) {
         var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         var x1 = p.x + T / 2, y1 = p.y + T, x2 = n.x + T / 2, y2 = n.y;
-        var mid = y2 - 34;
+        var bus = y2 - 34;
         path.setAttribute('d', x1 === x2
           ? 'M ' + x1 + ' ' + y1 + ' L ' + x2 + ' ' + y2
-          : 'M ' + x1 + ' ' + y1 + ' L ' + x1 + ' ' + mid + ' L ' + x2 + ' ' + mid +
+          : 'M ' + x1 + ' ' + y1 + ' L ' + x1 + ' ' + bus + ' L ' + x2 + ' ' + bus +
             ' L ' + x2 + ' ' + y2);
         path.setAttribute('class', 'bwb-wire');
         svg.appendChild(path);
@@ -302,26 +347,22 @@ window.BrixWorkbench = (function () {
       }
       var el = document.createElement('div');
       el.className = 'bwb-node';
-      el.style.cssText = 'position:absolute;width:' + T + 'px;height:' + T + 'px;' +
-        'left:' + n.x + 'px;top:' + n.y + 'px;border:2px solid #2f2b24;background:#14120f;' +
-        'cursor:pointer;display:flex;align-items:center;justify-content:center;transition:filter .12s;';
-      el.innerHTML =
-        '<img src="' + esc(nodeIcon(n)) + '" alt="" draggable="false" style="width:84px;height:84px;' +
-        'object-fit:contain;filter:drop-shadow(0 5px 6px rgba(0,0,0,.55));pointer-events:none;">' +
-        '<div class="bwb-lock" style="position:absolute;inset:0;display:none;align-items:center;' +
-        'justify-content:center;background:rgba(12,10,8,.45);">' + LOCK + '</div>' +
-        '<div class="bwb-tag" style="position:absolute;top:calc(100% + 6px);left:50%;' +
-        'transform:translateX(-50%);display:none;background:rgba(0,0,0,.88);color:#eee;' +
-        'font-size:12px;padding:3px 9px;white-space:nowrap;z-index:9;border:1px solid #3a352c;">' +
-        esc(nodeName(n)) + ' · ' + n.cost + ' ⚙</div>';
-      el.querySelector('.bwb-lock svg').style.cssText =
-        'width:30px;height:30px;opacity:.92;filter:drop-shadow(0 2px 3px rgba(0,0,0,.8));';
-      el.addEventListener('mouseenter', function () {
-        el.querySelector('.bwb-tag').style.display = 'block';
-      });
-      el.addEventListener('mouseleave', function () {
-        el.querySelector('.bwb-tag').style.display = 'none';
-      });
+      el.style.left = n.x + 'px';
+      el.style.top = n.y + 'px';
+      var ic = document.createElement('div');
+      ic.className = 'bwb-ic';
+      var img = document.createElement('img');
+      img.src = assetURL(n.icon); img.alt = ''; img.draggable = false;
+      ic.appendChild(img);
+      el.appendChild(ic);
+      var lm = document.createElement('div');
+      lm.className = 'bwb-lockmask';
+      lm.innerHTML = LOCK;
+      el.appendChild(lm);
+      var tag = document.createElement('div');
+      tag.className = 'bwb-tag';
+      tag.innerHTML = esc(n.name) + ' · ' + n.cost + scrapImg(13);
+      el.appendChild(tag);
       el.addEventListener('click', function (e) {
         e.stopPropagation();
         sfx('hover');
@@ -338,24 +379,19 @@ window.BrixWorkbench = (function () {
       var done = isResearched(n.id);
       var el = n._el;
       if (!el) return;
-      el.style.borderColor = done ? '#87905a' : (sel === n ? '#f0f0dc' : '#2f2b24');
-      el.style.background = done ? '#4c522f' : '#14120f';
-      el.style.outline = (sel === n) ? '2px solid rgba(240,240,200,.35)' : 'none';
-      el.style.opacity = done ? '1' : (n.p && !isResearched(n.p) ? '0.75' : '1');
-      el.style.filter = done ? 'none' : 'grayscale(.55) brightness(.8)';
-      el.querySelector('.bwb-lock').style.display = done ? 'none' : 'flex';
+      el.className = 'bwb-node ' + (done ? 'st-unlocked' : 'st-locked') +
+        (sel === n ? ' sel' : '') + (justTimers[n.id] ? ' just' : '');
       if (n._wire) {
-        n._wire.setAttribute('stroke', (done || isResearched(n.p)) ? '#97a64c' : '#5c584e');
-        n._wire.setAttribute('fill', 'none');
-        n._wire.setAttribute('stroke-width', '3');
-        n._wire.setAttribute('opacity', '0.85');
+        n._wire.setAttribute('class',
+          'bwb-wire' + ((done || isResearched(n.p)) ? ' on' : ''));
       }
     });
     var sEl = root && root.querySelector('#bwbScrap');
     if (sEl) sEl.textContent = scrapCount();
   }
 
-  /* ---------- панель справа ---------- */
+  /* ---------- панель справа (как в референсе) ---------- */
+  /** непройденная цепочка до предмета: сам предмет + неоткрытые предки */
   function chainOf(n) {
     var c = [];
     var cur = n;
@@ -365,54 +401,67 @@ window.BrixWorkbench = (function () {
     }
     return c;
   }
-  function select(n) {
-    sel = n;
-    var panel = root.querySelector('#bwbPanel');
-    panel.style.right = '0';
+  function fillPanel() {
+    if (!sel || !root) return;
     root.querySelector('#bwbPIcon').innerHTML =
-      '<img src="' + esc(nodeIcon(n)) + '" alt="" draggable="false" style="width:60px;height:60px;' +
+      '<img src="' + esc(assetURL(sel.icon)) + '" alt="" draggable="false" style="width:62px;height:62px;' +
       'object-fit:contain;filter:drop-shadow(0 4px 5px rgba(0,0,0,.6));">';
-    root.querySelector('#bwbPName').textContent = nodeName(n);
-    root.querySelector('#bwbPDesc').textContent = lang() === 'en' ? n.descEn : n.desc;
+    root.querySelector('#bwbPName').textContent = sel.name;
+    root.querySelector('#bwbPDesc').textContent = sel.desc;
     /* требования крафта — из craft.js (один источник цифр) */
     var reqTxt = '';
     try {
       if (window.BrixCraft && BrixCraft.recipeInfo) {
-        var ri = BrixCraft.recipeInfo(n.id);
+        var ri = BrixCraft.recipeInfo(sel.id);
         if (ri) reqTxt = ri.req.map(function (r) { return r[1] + ' ' + r[2]; }).join(' · ');
       }
     } catch (e) {}
     root.querySelector('#bwbPCraft').innerHTML = reqTxt
-      ? '⬡ ' + esc(reqTxt) + (n.id === 'ammoPistol' ? ' → ×24' : '')
+      ? 'Крафт: ' + esc(reqTxt)
       : '';
-    var chain = chainOf(n);
+    var chain = chainOf(sel);
+    var done = isResearched(sel.id);
+    /* ✅ ФИКС краша :390 — раньше тут было chain[0].id без проверки:
+       у изученного предмета цепочка ПУСТАЯ и select падал с
+       «Cannot read properties of undefined (reading 'id')»,
+       из-за чего панель не обновлялась и предметы выглядели
+       «снова закрытыми». Теперь у изученного: ветка 0, итого = цена.
+       Ветка считается как в референсе: ИТОГО минус цена самого
+       предмета (цепочка всегда начинается с самого предмета). */
     var total = chain.reduce(function (s, i2) { return s + i2.cost; }, 0);
-    var branch = (n.id !== chain[0].id) ? total - n.cost : 0;
-    root.querySelector('#bwbCItem').textContent = n.cost;
+    var branch = !done ? total - sel.cost : 0;
+    var showTotal = done ? sel.cost : total;
+    root.querySelector('#bwbCItem').textContent = sel.cost;
     root.querySelector('#bwbCBranch').textContent = branch;
-    root.querySelector('#bwbCTotal').textContent = total;
+    root.querySelector('#bwbCTotal').textContent = showTotal;
     var btn = root.querySelector('#bwbBtn');
     btn.className = 'font-h';
     btn.style.background = '#6a9a3d';
     btn.style.color = '#f0f7dd';
     btn.style.cursor = 'pointer';
-    if (isResearched(n.id)) {
-      btn.textContent = ru('✔ ИЗУЧЕНО', '✔ RESEARCHED');
+    if (done) {
+      btn.textContent = '✔ ИЗУЧЕНО';
       btn.style.background = '#5d8a37';
       btn.style.cursor = 'default';
-    } else if (n.p && !isResearched(n.p)) {
-      btn.textContent = ru('СНАЧАЛА ИЗУЧИ ЦЕПОЧКУ', 'RESEARCH THE BRANCH FIRST');
-      btn.style.background = '#33362c';
-      btn.style.color = '#8b9077';
-      btn.style.cursor = 'not-allowed';
     } else if (scrapCount() < total) {
-      btn.textContent = ru('НЕ ХВАТАЕТ МЕТАЛЛОЛОМА', 'NOT ENOUGH SCRAP');
+      btn.textContent = 'НЕ ХВАТАЕТ МЕТАЛЛОЛОМА';
       btn.style.background = '#33362c';
       btn.style.color = '#8b9077';
       btn.style.cursor = 'not-allowed';
     } else {
-      btn.textContent = ru('ИЗУЧИТЬ — ' + total + ' ⚙', 'RESEARCH — ' + total + ' ⚙');
+      /* innerHTML — кнопка с НАШЕЙ иконкой металлолома, как в шапке */
+      btn.innerHTML = 'ИЗУЧИТЬ — ' + total + scrapImg(15);
     }
+  }
+  function select(n) {
+    sel = n;
+    if (root) root.querySelector('#bwbPanel').style.right = '0';
+    fillPanel();
+    refresh();
+  }
+  function deselect() {
+    sel = null;
+    if (root) root.querySelector('#bwbPanel').style.right = '-360px';
     refresh();
   }
   function unlockSelected() {
@@ -420,29 +469,33 @@ window.BrixWorkbench = (function () {
     if (isResearched(sel.id)) return;
     var chain = chainOf(sel);
     var total = chain.reduce(function (s, i2) { return s + i2.cost; }, 0);
-    if (sel.p && !isResearched(sel.p)) {
-      toast(ru('Сначала изучи предыдущий предмет ветки', 'Research the previous item first'), 4);
-      sfx('back');
-      return;
-    }
     var iv = window.BrixInventory && BrixInventory.get();
     if (!iv || iv.countItem('scrap') < total) {
-      toast(ru('Не хватает металлолома: нужно ' + total + ' ⚙',
-        'Not enough scrap: need ' + total + ' ⚙'), 4);
+      toast('Не хватает металлолома: нужно ' + total, 4);
       sfx('back');
       return;
     }
-    /* списываем лом (вся цепочка разом — родитель + предмет) */
+    /* списываем лом (вся цепочка разом — как в референсе:
+       «Предмет + Ветка = Итого») */
     iv.removeCountByItem('scrap', total);
     /* локально сразу; сервер подтвердит wbresok (список — авторитет) */
-    chain.forEach(function (c2) { markResearched(c2.id); });
+    chain.forEach(function (c2) {
+      markResearched(c2.id);
+      /* «поп»-анимация плитки, как в референсе */
+      justTimers[c2.id] = true;
+      (function (id) {
+        setTimeout(function () {
+          delete justTimers[id];
+          refresh();
+        }, 650);
+      })(c2.id);
+    });
     if (window.BrixNet && BrixNet.mode === 'server') {
       chain.forEach(function (c2) { BrixNet.send({ t: 'wbres', id: c2.id }); });
     }
     sfx('click');
-    toast(ru('Изучено: ' + nodeName(sel) + ' (−' + total + ' ⚙ металлолома)',
-      'Researched: ' + nodeName(sel) + ' (−' + total + ' ⚙ scrap)'), 4);
-    select(sel);   // перерисовать панель + плитки
+    toast('Изучено: ' + sel.name + ' (−' + total + ' металлолома)', 4);
+    select(sel);   // перерисовать панель + плитки + провода
   }
 
   /* ---------- открытие/закрытие ---------- */
@@ -450,13 +503,17 @@ window.BrixWorkbench = (function () {
     ensure();
     root.classList.remove('hidden');
     sel = null;
-    root.querySelector('#bwbPanel').style.right = '-380px';
-    view = { x: 0, y: 0, z: 1 };
+    root.querySelector('#bwbPanel').style.right = '-360px';
+    /* стартовый вид как в референсе: вписать полотно по ширине окна */
+    view = {
+      x: 20, y: 30,
+      z: Math.min(1, Math.max(0.4, (window.innerWidth - 60) / WORLD_W))
+    };
     applyView();
     refresh();
     /* курсор свободен — как в лут-меню */
     try { if (document.pointerLockElement) document.exitPointerLock(); } catch (e) {}
-    /* ✅ v0.9.8: меню паузы ПОД окном гасим — иначе «ПРОДОЛЖИТЬ»
+    /* меню паузы ПОД окном гасим — иначе «ПРОДОЛЖИТЬ»
        просвечивает сквозь полупрозрачный фон дерева */
     try {
       var pp = document.getElementById('pauseOverlay');
@@ -476,12 +533,17 @@ window.BrixWorkbench = (function () {
 
   /* ---------- сеть: welcome + подтверждение ---------- */
   function onWelcome(msg) {
-    /* сервер — авторитет изучений: заменяем локальный список его */
-    if (msg && Array.isArray(msg.wbres) && window.BrixState) {
-      BrixState.data.wbres = msg.wbres.slice();
-      BrixState.save();
-      refresh();
-    }
+    if (!(msg && Array.isArray(msg.wbres)) || !window.BrixState) return;
+    /* ✅ v0.9.2: СЕРВЕР — ПОЛНЫЙ АВТОРИТЕТ: берём его список как есть.
+       Раньше сюда подмешивались локальные изучения — из-за этого вайп
+       не очищал прогресс (клиент «воскрешал» свои старые изучения),
+       а после фикса серверного psave (wbres больше не теряется)
+       подмешивание вообще не нужно: между сессиями список на сервере
+       полный. После вайпа сервер шлёт пустой список — клиент честно
+       очищается («после вайпа всё с нуля»). */
+    BrixState.data.wbres = msg.wbres.slice();
+    BrixState.save();
+    refresh();
   }
   function bindNet() {
     if (!window.BrixNet || !BrixNet.on) return;
@@ -490,13 +552,16 @@ window.BrixWorkbench = (function () {
         BrixState.data.wbres = msg.list.slice();
         BrixState.save();
         refresh();
-        if (isOpen() && sel) select(sel);
+        if (isOpen() && sel) fillPanel();   // ✅ без краша: select не нужен
       }
     });
-    BrixNet.on('wbresden', function (msg) {
-      toast(ru('Сервер не записал изучение — попробуй ещё раз',
-        'Server refused the research — try again'), 4);
-    });
+    /* сервер отвечал 'wbresdeny', клиент слушал 'wbresden' — отказ
+       игрок не видел. Слушаем ОБА имени. */
+    var refused = function () {
+      toast('Сервер не записал изучение — попробуй ещё раз', 4);
+    };
+    BrixNet.on('wbresden', refused);
+    BrixNet.on('wbresdeny', refused);
   }
 
   /* первый клиентский вызов bindNet — лениво при загрузке страницы */

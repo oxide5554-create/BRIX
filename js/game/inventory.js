@@ -162,6 +162,21 @@ window.BrixItems = {
     id: 'flyAgaric', name: 'Мухомор', nameEn: 'Fly Agaric',
     icon: BrixAx('assets/icons/mushroom_fly.png'), stackable: true, stack: 10, tool: 'flyAgaric'
   },
+  /* ✅ v0.10.0 МЯКОТЬ КАКТУСА (иконка игрока — assets/icons/cactus_flesh.png):
+     выпадает из сломанного кактуса пустыни (15 шт., world.js/gameworld.js).
+     В хотбаре ЛКМ — СЪЕСТЬ (звук хруста тот же, что у грибов):
+     +5 ВОДЫ и +3 ХП, мякоть расходуется. Стакается по 10 */
+  cactusFlesh: {
+    id: 'cactusFlesh', name: 'Мякоть кактуса', nameEn: 'Cactus Flesh',
+    icon: BrixAx('assets/icons/cactus_flesh.png'), stackable: true, stack: 10, tool: 'cactusFlesh'
+  },
+  /* ✅ v0.10.0 ТКАНЬ (иконка игрока — assets/icons/cloth.png):
+     выпадает из сломанного кактуса (10 шт.) — материал. Из ткани
+     ставится СПАЛЬНЫЙ МЕШОК (30 ткани, меню строителя). Стакается по 1000 */
+  cloth: {
+    id: 'cloth', name: 'Ткань', nameEn: 'Cloth',
+    icon: BrixAx('assets/icons/cloth.png'), stackable: true, stack: 1000
+  },
   /* ✅ v0.4.7 ПЛАН СТРОИТЕЛЯ — живёт В ИНВЕНТАРЕ (не в хотбаре):
      открой инвентарь (E) и КЛИКНИ по плану — он в руках (синий ватман),
      дальше Z — меню строительства (фундамент/стена/потолок),
@@ -234,6 +249,14 @@ window.BrixItems = {
   berdanaBody: {
     id: 'berdanaBody', name: 'Корпус берданки', nameEn: 'Berdana Body',
     icon: BrixAx('assets/icons/berdana_body.png'), stackable: true, stack: 100
+  },
+  /* ✅ v0.9.4 КИЯНКА (иконка владельца building.hammer_Icon.png) — предмет
+     для УЛУЧШЕНИЯ построек: в руках + прицел на постройку + Z = колесо
+     «Дерево / Камень / Металл» (система улучшений building.js). Не бьёт —
+     только строит: урона по постройкам/деревьям не наносит */
+  hammer: {
+    id: 'hammer', name: 'Киянка', nameEn: 'Mallet',
+    icon: BrixAx('assets/icons/hammer.png'), stackable: false, tool: 'hammer'
   }
   /* ============================================================
      ✅ v0.4.60 СКИНЫ — КОСТЮМЫ НА АККАУНТЕ, НЕ ПРЕДМЕТЫ. Скин
@@ -790,9 +813,11 @@ window.BrixInventory = (function () {
     var item = BrixItems[itemId];
     if (!item || !this.dom) return;
     /* ✅ v0.9.8: ЗВУК ПОДБОРА ИГРОКА (Bag Pickup.ogg) — скраб, труба,
-       грибы, мухомор, тыква (все источники: бочки, ящики, лозы, земля) */
+       грибы, мухомор, тыква (все источники: бочки, ящики, лозы, земля)
+       ✅ v0.10.0: + мякоть кактуса и ткань (кактусы пустыни) */
     if (window.BrixSfx && (itemId === 'scrap' || itemId === 'pipe' ||
-        itemId === 'mushroom' || itemId === 'flyAgaric' || itemId === 'pumpkin')) {
+        itemId === 'mushroom' || itemId === 'flyAgaric' || itemId === 'pumpkin' ||
+        itemId === 'cactusFlesh' || itemId === 'cloth')) {
       BrixSfx.play('bagPickup', { volume: 0.6 });
     }
     var icon = item.icon;

@@ -285,10 +285,21 @@ window.BrixFirstPerson = (function () {
     twistShare: 0.5  // часть скручивания уходит предплечью (запястье не выкручивается)
   };
   // ✅ ПРИЦЕЛ (ПКМ): линия целик → мушка ставится на ось камеры
+  // ✅ v0.10.0 НАСТРОЙКА ПРИЦЕЛА (просьба игрока): раньше ЯКОРЬЮ был
+  // целик — корпус оружия ЗАКРЫВАЛ обзор, а прицельная точка уходила от
+  // центра экрана. Теперь:
+  //   · anchor = МУШКА (front, чуть НИЖЕ оси ствола z 1.12→1.04) — мушка
+  //     ложится РОВНО ПОД белую точку прицела в центре экрана;
+  //   · dist 0.85 → 0.98 — оружие сдвинуто НАЗАД, корпус не перекрывает
+  //     камеру и поле зрения (проверенный рецепт томпсона v0.4.56);
+  //   · adsScale 1.06 — в прицеле АК на 6% крупнее, не «мельчит».
+  // Настраивается вживую: BrixFirstPerson.AK.ads.dist = … */
   var ADS_AK = {
     rear:  { y: -1.80, z: 1.10 },  // целик (координаты модели ak47.glb)
     front: { y: -4.40, z: 1.12 },  // мушка
-    dist:  0.85,     // глаз далеко от калаша (не внутри модели)
+    anchor: { y: -4.40, z: 1.04 }, // ✅ v0.10.0: на оси камеры = МУШКА (чуть ниже точки)
+    dist:  0.98,     // ✅ v0.10.0: было 0.85 — оружие дальше от камеры
+    adsScale: 1.06,  // ✅ v0.10.0: чуть крупнее в прицеле
     fov:   55,       // FOV камеры рук при прицеливании
     speed: 11        // скорость входа/выхода из прицела
   };
@@ -1281,6 +1292,39 @@ window.BrixFirstPerson = (function () {
     /* ✅ ЖЕЛЕЗНЫЙ ТОПОР (v0.2.9) — одна правая рука, левая скрыта */
     this.ironAxe = makeTool(iag, IRON_AXE_TARGET_LEN, IRON_AXE_YAW, 0);
 
+    /* ✅ v0.9.4 КИЯНКА — ПРОЦЕДУРНАЯ МОДЕЛЬ (без GLB): деревянная рукоять,
+       стальная головка с резиновыми наконечниками и клином. Хват — как у
+       булавы (placeLikeAxe, одна правая рука). Предмет для УЛУЧШЕНИЯ
+       построек (building.js: киянка + Z → колесо «Дерево/Камень/Металл») */
+    this._attachHammer = function () {
+      if (self.hammer) return;
+      var hg = new THREE.Group();
+      var woodM = new THREE.MeshStandardMaterial({ color: 0x9a6f42,
+        roughness: 0.85, metalness: 0.02 });
+      var steelM = new THREE.MeshStandardMaterial({ color: 0x6a6e74,
+        roughness: 0.45, metalness: 0.7 });
+      var rubberM = new THREE.MeshStandardMaterial({ color: 0xd8d4ca,
+        roughness: 0.72, metalness: 0.05 });
+      var handle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.52, 0.045), woodM);
+      handle.position.y = 0.26; hg.add(handle);
+      var head = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.11), steelM);
+      head.position.y = 0.545; hg.add(head);
+      var capL = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.05, 12), rubberM);
+      capL.rotation.z = Math.PI / 2; capL.position.set(-0.135, 0.545, 0); hg.add(capL);
+      var capR = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.05, 12), rubberM);
+      capR.rotation.z = Math.PI / 2; capR.position.set(0.135, 0.545, 0); hg.add(capR);
+      var wedge = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.115), steelM);
+      wedge.position.y = 0.615; hg.add(wedge);
+      walkMat(hg);
+      var hwrap = new THREE.Group(); hwrap.add(hg);
+      var hholder = new THREE.Group(); hholder.add(hwrap);
+      B.RightHand.add(hholder);
+      hholder.visible = self.currentWeapon === 'hammer' && self.visible;
+      self.hammer = { holder: hholder, wrap: hwrap };
+      console.log('[BrixFirstPerson] киянка в руках готова (процедурная модель)');
+    };
+    this._attachHammer();
+
     /* ✅ v0.4.40 БУЛАВА — своя сборка (модель грузится ОТДЕЛЬНО, см. _load):
        нормализация КАК У ИНСТРУМЕНТОВ (fitToolLikeAxe: рукоять вдоль +Y,
        нижний конец в нуле, длина MACE.len) + доворот головы MACE.yaw.
@@ -1833,6 +1877,11 @@ this._attachSyringe = function (res) {
     this.placeMace = function (roll) {
       if (!self.mace) return;
       placeLikeAxe(roll, self.mace.holder, self.mace.wrap, GRIP_MACE);
+    };
+    /* ✅ v0.9.4 киянка — тот же хват, что у булавы */
+    this.placeHammer = function (roll) {
+      if (!self.hammer) return;
+      placeLikeAxe(roll, self.hammer.holder, self.hammer.wrap, GRIP_MACE);
     };
     // ✅ v0.4.53 факел — хват КАК У ТОПОРА (одна правая рука, рукоять в ладони)
     this.placeTorch = function (roll) {
@@ -2458,6 +2507,7 @@ this._attachSyringe = function (res) {
       else if (self.currentWeapon === 'ironAxe') self.placeIronAxe(p.roll !== undefined ? p.roll : 90);
       else if (self.currentWeapon === 'ironPickaxe') self.placeIronPick(p.roll !== undefined ? p.roll : 90);
       else if (self.currentWeapon === 'mace' && self.mace) self.placeMace(p.roll !== undefined ? p.roll : 90);   // ✅ v0.4.40 булава
+      else if (self.currentWeapon === 'hammer' && self.hammer) self.placeHammer(p.roll !== undefined ? p.roll : 90);   // ✅ v0.9.4 киянка
       else if (self.currentWeapon === 'torch' && self.torch) self.placeTorch(p.roll !== undefined ? p.roll : 90);   // ✅ v0.4.53 факел
       else if (self.currentWeapon === 'plan' && self.plan) self.placePlan(p.roll !== undefined ? p.roll : 90);
       else if (self.currentWeapon === 'revolver' && self.revolver) self.placeRevolver();
@@ -2537,11 +2587,12 @@ this._attachSyringe = function (res) {
 
   FirstPersonPlayer.prototype.setWeapon = function (type) {
     this.currentWeapon = type || 'none';
-    var showArms = this.currentWeapon === 'axe' ||
+      var showArms = this.currentWeapon === 'axe' ||
                    this.currentWeapon === 'pickaxe' ||
                    this.currentWeapon === 'ironPickaxe' ||
                    this.currentWeapon === 'ironAxe' ||
                    this.currentWeapon === 'mace' ||   // ✅ v0.4.40 булава
+                   this.currentWeapon === 'hammer' || // ✅ v0.9.4 киянка
                    this.currentWeapon === 'torch' ||  // ✅ v0.4.53 факел (держится как топор)
                    this.currentWeapon === 'c4' ||     // ✅ v0.4.41 С4
                    this.currentWeapon === 'plan' ||
@@ -2564,6 +2615,7 @@ this._attachSyringe = function (res) {
     if (this.ironPick) this.ironPick.holder.visible = showArms && this.currentWeapon === 'ironPickaxe';
     if (this.ironAxe) this.ironAxe.holder.visible = showArms && this.currentWeapon === 'ironAxe';
     if (this.mace) this.mace.holder.visible = showArms && this.currentWeapon === 'mace';   // ✅ v0.4.40
+    if (this.hammer) this.hammer.holder.visible = showArms && this.currentWeapon === 'hammer';   // ✅ v0.9.4 киянка
     if (this.torch) this.torch.holder.visible = showArms && this.currentWeapon === 'torch';   // ✅ v0.4.53 факел
     if (this.c4) this.c4.holder.visible = showArms && this.currentWeapon === 'c4';   // ✅ v0.4.41
     if (this.plan) this.plan.holder.visible = showArms && this.currentWeapon === 'plan';
@@ -2889,6 +2941,7 @@ this._attachSyringe = function (res) {
     if (this.currentWeapon === 'revolver' || this.currentWeapon === 'shotgun' ||
         this.currentWeapon === 'rev3x') idle = FIDLE_REV;
     else if (this.currentWeapon === 'mace') idle = FIDLE_MACE;   // ✅ v0.4.40 булава
+    else if (this.currentWeapon === 'hammer') idle = FIDLE_MACE; // ✅ v0.9.4 киянка (стойка булавы)
     else if (this.currentWeapon === 'torch') idle = FIDLE_TORCH; // ✅ v0.4.53 факел
     else if (this.currentWeapon === 'c4') idle = FIDLE_C4;       // ✅ v0.4.41 С4
     else if (this.currentWeapon === 'syringe') idle = FIDLE_SYR; // ✅ v0.4.46 шприц

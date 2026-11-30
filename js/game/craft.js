@@ -85,6 +85,11 @@ window.BrixCraft = (function () {
     { id: 'ironAxe',      cat: 'tool',   out: 'ironAxe',      req: [['wood', 20], ['metal', 5]] },
     { id: 'ironPickaxe',  cat: 'tool',   out: 'ironPickaxe',  req: [['wood', 20], ['metal', 5]] },
     { id: 'buildingPlan', cat: 'tool',   out: 'buildingPlan', req: [['wood', 5]] },
+    /* ✅ v0.9.4 КИЯНКА — инструмент УЛУЧШЕНИЯ построек: держи в руках,
+       наведись на фундамент/стену/окно/проём/потолок/лестницу и жми Z —
+       колесо «Дерево / Камень / Металл». (Цена взята как у железных
+       инструментов: дерево на рукоять + метал на головку) */
+    { id: 'hammer',       cat: 'tool',   out: 'hammer',       req: [['wood', 20], ['metal', 5]] },
     { id: 'rifleAk',      cat: 'weapon', out: 'rifleAk',      req: [['pipe', 1], ['rifleBody', 1], ['scrap', 40], ['spring', 2]] },
     /* ✅ v0.4.35 томпсон — чуть дешевле калаша (скорострельный, но слабый) */
     { id: 'thompson',     cat: 'weapon', out: 'thompson',     req: [['pipe', 1], ['scrap', 30], ['metal', 25], ['spring', 1]] },

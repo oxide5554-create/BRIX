@@ -775,6 +775,34 @@ window.BrixWorld = (function () {
     });
     var kindK = {};        // модель → метры (нормализация высоты вида)
     var treeInstByKind = {}, matsByKind = {}, treeRecsByKind = {};
+    /* ✅ v0.9.4 ПОКАЧИВАНИЕ ЛИСТВЫ: патч вершинного шейдера КРОН (ветер,
+       малая амплитуда ~5–10 см на верхушке). Материалы у частей модели
+       общие — патч ставится ОДИН РАЗ на материал (guard в userData) */
+    function patchTreeSway(mat) {
+      if (!mat || mat.userData && mat.userData._swayPatched) return;
+      if (!mat.userData) mat.userData = {};
+      mat.userData._swayPatched = true;
+      mat.onBeforeCompile = function (shader) {
+        shader.uniforms.uTime = treeSwayTime;
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nuniform float uTime;')
+          .replace('#include <begin_vertex>', [
+            '#include <begin_vertex>',
+            '#ifdef USE_INSTANCING',
+            '  vec3 iPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);',
+            '#else',
+            '  vec3 iPos = vec3(0.0);',
+            '#endif',
+            /* фаза от мировой позиции инстанса; амплитуда — от локальной
+               высоты вершины (крона качается сильнее у низа ствола нет) */
+            '  float sSw = sin(uTime * 1.1 + iPos.x * 0.37 + iPos.z * 0.29) * 0.65 +',
+            '              sin(uTime * 2.3 + iPos.x * 0.83 + iPos.z * 0.55) * 0.35;',
+            '  float sH = max(position.y, 0.0) * 0.03;',
+            '  transformed.x += sSw * sH;',
+            '  transformed.z += cos(uTime * 0.9 + iPos.z * 0.43 + iPos.x * 0.23) * sH * 0.8;'
+          ].join('\n'));
+      };
+    }
     TREE_KINDS.forEach(function (kind) {
       var recs = treeRecsByKind[kind] = trees.filter(function (p) { return p.kind === kind; });
       treeInstByKind[kind] = [];
@@ -799,6 +827,8 @@ window.BrixWorld = (function () {
         /* список записей ЭТОГО вида: по instanceId луча достаём запись */
         im.userData.recList = recs;
         im.userData.isTrunkPart = trunkPartTest(kind, part);
+        /* ✅ v0.9.4: КРОНЫ качаются ветром (стволы — нет) */
+        if (!im.userData.isTrunkPart) patchTreeSway(part.mat);
         scene.add(im);
         return im;
       });
@@ -842,6 +872,127 @@ window.BrixWorld = (function () {
       rec.collider = c;
       treeRecords.push(rec);
     });
+
+    /* ============================================================
+       ✅ v0.10.0 «КРЕСТИК» НА СТВОЛЕ (метка после первого удара топором).
+       ✅ v0.10.0a ПЕРЕДЕЛАНО ПО БАГ-РЕПОРТУ: вместо кольца-«повязки»
+       вокруг ствола (игроки видели «чёрный обруч с двумя полосами»
+       посередине дерева) — ДУГА-«НАКЛЕЙКА» НА КОРКЕ В ТОЧКЕ УДАРА:
+       · открытый цилиндр на СЕКТОР окружности (thetaStart/thetaLength),
+         радиус = радиус ствола +2 см — плотно «лежит» на коре и
+         изгибается вместе с ней (как наклейка на бутылке);
+       · сектор центрируется на угле, куда пришёлся УДАР (мировая точка
+         попадания переводится в локальные координаты инстанса дерева —
+         atan2 даёт угол вокруг ствола, локальная Y — высоту крестика);
+       · текстура крестика ложится на дугу ОДИН раз (не на всю
+         окружность) — крестик читается как «Х», виден со стороны удара;
+       · крестик ходит ВМЕСТЕ с деревом: его матрица = текущая матрица
+         инстанса × локальная (тряска/падение/LOD наследуются)
+       ============================================================ */
+    var CACTUS_HITS = 6;          // ✅ v0.10.0: кактус ломается за 6 ударов
+    var _mMark = new THREE.Matrix4();
+    var _mMark2 = new THREE.Matrix4();   // ✅ v0.10.0a: инверсия для перевода точки удара
+    var markTex = null, markMat = null;
+    function markAssets() {
+      if (markMat) return;
+      var c = document.createElement('canvas');
+      c.width = c.height = 256;
+      var g = c.getContext('2d');
+      g.clearRect(0, 0, 256, 256);
+      /* крестик «углём на коре»: светлое пятно соскоба + два неровных
+         тёмных штриха крест-накрест (несколько проходов — рваные края) */
+      g.fillStyle = 'rgba(216,200,172,0.32)';
+      g.beginPath(); g.ellipse(128, 128, 104, 110, 0, 0, Math.PI * 2); g.fill();
+      function stroke(x1, y1, x2, y2, w, col) {
+        g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+      }
+      stroke(52, 48, 204, 208, 34, 'rgba(24,16,9,0.5)');
+      stroke(204, 48, 52, 208, 34, 'rgba(24,16,9,0.5)');
+      stroke(56, 52, 200, 204, 22, 'rgba(15,10,5,0.95)');
+      stroke(200, 52, 56, 204, 22, 'rgba(15,10,5,0.95)');
+      stroke(60, 56, 196, 200, 9, 'rgba(58,40,22,0.85)');
+      stroke(196, 56, 60, 200, 9, 'rgba(58,40,22,0.85)');
+      markTex = new THREE.CanvasTexture(c);
+      if (THREE.SRGBColorSpace !== undefined) markTex.colorSpace = THREE.SRGBColorSpace;
+      markMat = new THREE.MeshStandardMaterial({
+        map: markTex, transparent: true, depthWrite: false,
+        roughness: 0.95, metalness: 0,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+      });
+      decorDisposables.push(markMat, markTex);
+    }
+    var TREE_MARK_H = 1.3;       // высота «по умолчанию» (грудь) — для чужих ударов
+    var TREE_MARK_SIZE = 0.36;   // размер крестика по высоте ствола (м)
+    /** ✅ v0.10.0a поставить крестик В ТОЧКУ УДАРА: дуга-«наклейка» на коре.
+        hit — пересечение луча ({point: {x,y,z}} — мировая точка попадания)
+        или подсказка-направление для ЧУЖИХ ударов ({dir: [dx, dz]}) */
+    function addTreeMark(rec, hit) {
+      if (!rec || rec.mark || rec.state === 'falling' ||
+          rec.state === 'fallen' || rec.state === 'gone') return;
+      markAssets();
+      var insts = treeInstByKind[rec.kind];
+      if (!insts || !insts[0]) return;
+      insts[0].getMatrixAt(rec.gi, _mMark);
+      /* базовый радиус ствола (при масштабе инстанса 1) — те же формулы,
+         что у коллайдера, но БЕЗ запаса; +2 см, чтобы дуга не тонула
+         в коре. Масштаб дерева в матрице инстанса дорастит дугу сам */
+      var baseR = rec.kind === 'pine'
+        ? trunkRadius * kindK.pine
+        : (rec.kind === 'palm' ? 0.3 : 0.34);
+      baseR = Math.max(0.12, baseR);
+      var rL = baseR + 0.02;
+      /* высота и сторона крестика — из ТОЧКИ УДАРА: переводим мировую
+         точку в локальные координаты дерева (матрица инстанса⁻¹) */
+      var yL = TREE_MARK_H;
+      var th = 0;
+      if (hit && hit.point) {
+        _mMark2.copy(_mMark).invert();
+        var e = _mMark2.elements, P = hit.point;
+        var lx = e[0] * P.x + e[4] * P.y + e[8] * P.z + e[12];
+        var ly = e[1] * P.x + e[5] * P.y + e[9] * P.z + e[13];
+        var lz = e[2] * P.x + e[6] * P.y + e[10] * P.z + e[14];
+        th = Math.atan2(lx, lz);
+        if (isFinite(ly)) yL = Math.max(0.4, Math.min(4.2, ly));
+      } else if (hit && hit.dir) {
+        th = Math.atan2(hit.dir[0], hit.dir[1]);
+      }
+      /* дуга: ширина по окружности ≈ высоте (квадратный крестик) */
+      var h = TREE_MARK_SIZE;
+      var arc = Math.min(Math.PI * 0.8, (h / rL) * 1.15);
+      var geo = new THREE.CylinderGeometry(rL, rL, h, 10, 1, true,
+        th - arc / 2, arc);
+      var mark = new THREE.Mesh(geo, markMat);
+      mark.renderOrder = 3;
+      mark.matrixAutoUpdate = false;
+      rec.markL = new THREE.Matrix4().makeTranslation(0, yL, 0);
+      rec.markGeo = geo;
+      scene.add(mark);
+      decorDisposables.push(mark);
+      rec.mark = mark;
+      syncTreeMark(rec);
+    }
+    /** матрица крестика = текущая матрица инстанса дерева × локальная */
+    function syncTreeMark(rec) {
+      if (!rec || !rec.mark) return;
+      var insts = treeInstByKind[rec.kind];
+      if (!insts || !insts[0]) return;
+      insts[0].getMatrixAt(rec.gi, _mMark);
+      rec.mark.matrix.multiplyMatrices(_mMark, rec.markL);
+      rec.mark.matrixWorldNeedsUpdate = true;
+    }
+    /** дерево упало/срублено — крестик больше не нужен */
+    function removeTreeMark(rec) {
+      if (rec && rec.mark) {
+        rec.mark.visible = false;
+        scene.remove(rec.mark);
+        if (rec.markGeo) rec.markGeo.dispose();   // ✅ v0.10.0a: геометрия дуги у каждого дерева своя
+        rec.markGeo = null;
+        rec.mark = null;
+        rec.markL = null;
+      }
+    }
+
     /* ✅ fix v0.9.1 «ДЕРЕВЬЯ НЕ РУБЯТСЯ»: recList у стволовых InstancedMesh
        обязан ссылаться на ИГРОВЫЕ записи (woodLeft/state/gi/i), а не на
        сырые placement-объекты. Регрессия v0.8.0: findTreeByHit возвращал
@@ -888,6 +1039,7 @@ window.BrixWorld = (function () {
        как деревья. Коллайдеры — сквозь 3-метровый кактус не пройти.
        Модель тяжёлая (HD) — ставим умеренно, инстансами по частям */
     var cactiRecords = [];
+    var cactusTargets = [];   /* ✅ v0.10.0: меши Сагуаро для луча инструментов */
     if (!window.BRIX_PVP && window.BRIX_BIOMES) {
       var cactusGlb = await loadModel('assets/models/cactus_saguaro.glb');
       var cactusModel = extractParts(cactusGlb);
@@ -937,12 +1089,28 @@ window.BrixWorld = (function () {
           kind: 'cactus', active: true
         };
         colliders.push(cc);
-        cactiRecords.push({ i: k, x: r.x, y: r.y, z: r.z, collider: cc, meshes: cactusInsts });
+        cactiRecords.push({
+          i: k, x: r.x, y: r.y, z: r.z, collider: cc, meshes: cactusInsts,
+          /* ✅ v0.10.0 КАКТУС ЛОМАЕТСЯ: состояние как у жилы руды —
+             'alive'/'shake'/'gone', запас «ударов» left (уходит лучом
+             инструмента; точность — рейкаст по МЕШАМ Сагуаро, хитбокс
+             это сама геометрия кактуса, а не круглый коллайдер) */
+          state: 'alive', left: CACTUS_HITS, shakeT: 0,
+          m0: r.m0
+        });
+      });
+      /* ✅ v0.10.0: список мешей-ЦЕЛЕЙ для луча инструмента (recList —
+         записи кактусов, instanceId → запись — как у стволов деревьев) */
+      cactusTargets.push.apply(cactusTargets, cactusInsts);
+      cactusInsts.forEach(function (im) {
+        im.userData.recList = cactiRecords;
+        im.userData.isCactus = true;
       });
       /* отладочный доступ (автотесты): координаты кактусов */
       window.__brixCacti = cactusRecs;
       if (cactusRecs.length) {
-        console.log('[BrixWorld] пустыня: кактусов ' + cactusRecs.length);
+        console.log('[BrixWorld] пустыня: кактусов ' + cactusRecs.length +
+          ' (ломаются: ' + CACTUS_HITS + ' ударов, дроп мякоть+ткань)');
       }
       await yieldProgress(0.545);
       await nextFrame();
@@ -1211,6 +1379,9 @@ window.BrixWorld = (function () {
        каждый кустик = 2 скрещенные плоскости, инстансы, качание ветром. */
     var GRASS_COUNT = 7000;   /* ✅ v0.5.25: мир больше — травы больше */
     var grassTime = { value: 0 };
+    /* ✅ v0.9.4 ПОКАЧИВАНИЕ ЛИСТВЫ (ветер, просьба игрока): общий uniform
+       времени для вершинного шейдера крон деревьев — как у травы ниже */
+    var treeSwayTime = { value: 0 };
     var grassMesh = null;
     try {
       /* ✅ v0.5.9: текстура травы с retry (3 попытки / 2 c / 10 c) —
@@ -1626,7 +1797,11 @@ window.BrixWorld = (function () {
     if (typeof cactiRecords !== 'undefined' && cactiRecords.length) {
       lodAdd(cactiRecords[0].meshes, cactiRecords,
         function (rec) { return rec.i; },
-        function (rec) { return rec.m0; }, null);
+        function (rec) { return rec.m0; },
+        /* ✅ v0.10.0a: сломанный/трясущийся кактус LOD НЕ трогает —
+           раньше предиката не было (кактус не ломался), и LOD мог
+           «воскресить» сломанный кактус, вернув ему m0 издалека */
+        function (rec) { return rec.state !== 'alive'; });
     }
     if (fernModel && typeof fernInsts !== 'undefined' &&
         typeof fernList !== 'undefined' && fernList.length) {
@@ -1758,6 +1933,8 @@ window.BrixWorld = (function () {
       tick: function (delta, playerPos) {
         // ветер в траве (uTime в шейдере)
         grassTime.value += delta;
+        /* ✅ v0.9.4: ветер в ЛИСТВЕ деревьев (тот же uniform-паттерн) */
+        treeSwayTime.value += delta;
         /* ✅ v0.9.0 LOD: скрываем/возвращаем инстансы по дистанции —
            раз в 0.4 с либо при сдвиге игрока больше 6 м */
         if (playerPos && lodGroups.length) {
@@ -1777,11 +1954,15 @@ window.BrixWorld = (function () {
             var a = Math.sin(rec.shakeT * 50) * 0.03 * Math.max(0, rec.shakeT);
             var m = baseMatrix(rec, rec.m0, a, 'x');
             setTreeMatrix(rec, m);
+            /* ✅ v0.10.0: крестик едет вместе с деревом (матрица инстанса) */
+            if (rec.mark) syncTreeMark(rec);
             dirty = true;
             if (rec.shakeT <= 0) rec.state = 'alive';
           } else if (rec.state === 'falling') {
             // ✅ v0.2.9: дерево падает — ствол уходит с точки, коллайдер off
             if (rec.collider) rec.collider.active = false;
+            /* ✅ v0.10.0: упало — крестик снят (метка только у живого) */
+            removeTreeMark(rec);
             rec.fallT += delta;
             var t = Math.min(rec.fallT / 1.8, 1);
             var az = t * t * (Math.PI / 2) * 0.94 * rec.fallDir;
@@ -1803,6 +1984,27 @@ window.BrixWorld = (function () {
            через 5 МИНУТ (✅ v0.9.1: в сетевой игре время пришлёт сервер —
            этот тик лишь локальный запасной для соло/вкладок) */
         if (mushTick) mushTick(delta);
+
+        /* ✅ v0.10.0 КАКТУСЫ: тряска после удара (инстансы частей Сагуаро) */
+        var cacDirty = false;
+        cactiRecords.forEach(function (cr) {
+          if (cr.state === 'shake') {
+            cr.shakeT -= delta;
+            var ca = Math.sin(cr.shakeT * 50) * 0.045 * Math.max(0, cr.shakeT);
+            var cm = baseMatrix(cr, cr.m0, ca, 'x');
+            cr.meshes.forEach(function (im) { im.setMatrixAt(cr.i, cm); });
+            cacDirty = true;
+            if (cr.shakeT <= 0) {
+              cr.state = 'alive';
+              cr.meshes.forEach(function (im) { im.setMatrixAt(cr.i, cr.m0); });
+            }
+          }
+        });
+        if (cacDirty) {
+          cactiRecords.forEach(function (cr) {
+            cr.meshes.forEach(function (im) { im.instanceMatrix.needsUpdate = true; });
+          });
+        }
 
         // руда: тряска после удара (меши жилы — oreNodes[type].meshes)
         var oreDirty = false;
@@ -1838,6 +2040,20 @@ window.BrixWorld = (function () {
         insts.forEach(function (im) { im.setMatrixAt(rec.i, m); });
         insts.forEach(function (im) { im.instanceMatrix.needsUpdate = true; });
       },
+      /* ✅ v0.10.0 КАКТУСЫ: сломать (спрятать все части Сагуаро + коллайдер off) */
+      hideCactus: function (rec) {
+        rec.state = 'gone';
+        if (rec.collider) rec.collider.active = false;
+        var m = baseMatrix(rec, rec.m0, 0, 'x', true);
+        (rec.meshes || []).forEach(function (im) { im.setMatrixAt(rec.i, m); });
+        (rec.meshes || []).forEach(function (im) { im.instanceMatrix.needsUpdate = true; });
+      },
+      /* ✅ v0.10.0 КРЕСТИК: поставить метку на дерево (первый удар) */
+      addTreeMark: addTreeMark,
+      /* ✅ v0.10.0 КАКТУСЫ: записи (для синхронизации/автотестов) */
+      cacti: cactiRecords,
+      cactusTargets: cactusTargets,
+      cactusHits: CACTUS_HITS,
       dispose: function () {
         treeInst.forEach(function (im) { scene.remove(im); });
         oreTypes.forEach(function (type) {

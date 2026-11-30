@@ -893,6 +893,20 @@ window.BrixNet = (function () {
     if (tid) m.tid = tid;
     send(m);
   }
+  /* ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК — свой канал (sbplace): координаты +
+     поворот + НОРМАЛЬ поверхности (n) и режим (m: 1 — на потолке).
+     Сервер разошлёт bnew всем и сохранит на диск */
+  function sendSbPlace(x, z, y, rot, n, m, tid) {
+    if (mode === 'off') return;
+    var msg = { t: 'sbplace', x: Math.round(x * 100) / 100,
+      z: Math.round(z * 100) / 100, y: Math.round(y * 100) / 100,
+      rot: Math.round(rot * 100) / 100 };
+    if (n && n.length === 3) msg.n = [Math.round(n[0] * 100) / 100,
+      Math.round(n[1] * 100) / 100, Math.round(n[2] * 100) / 100];
+    if (m) msg.m = 1;
+    if (tid) msg.tid = tid;
+    send(msg);
+  }
   function sendFuTog(id) {
     if (mode === 'off') return;
     send({ t: 'futog', id: id });
@@ -976,6 +990,7 @@ window.BrixNet = (function () {
     sendFuTake: sendFuTake,
     /* ✅ v0.9.8: верстак */
     sendWbPlace: sendWbPlace,
+    sendSbPlace: sendSbPlace,
     sendSocial: sendSocial,
     sendWorldTo: sendWorldTo,
     setStatusEl: setStatusEl,

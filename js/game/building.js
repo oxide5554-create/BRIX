@@ -112,12 +112,19 @@ window.BrixBuilding = (function () {
        Изучения хранятся на сервере по BRIX-ID — переживают выход */
     { id: 'wb', name: 'Верстак', nameEn: 'Workbench',
       desc: 'Стол оружейника. F — дерево технологий: изучай оружие и патроны за металлолом. НЕ ИЗУЧЕННЫЙ предмет нельзя скрафтить. Ставится на землю, фундамент и потолок',
-      descEn: 'Gunsmith table. F opens the tech tree: research weapons and ammo for scrap. UNRESEARCHED items cannot be crafted. Places on ground, foundation and ceiling' }
+      descEn: 'Gunsmith table. F opens the tech tree: research weapons and ammo for scrap. UNRESEARCHED items cannot be crafted. Places on ground, foundation and ceiling' },
+    /* ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК (11-я деталь) — точка возрождения:
+       клик по значку на карте смерти. 30 ткани (дроп кактусов) */
+    { id: 'sb', name: 'Спальный мешок', nameEn: 'Sleeping Bag',
+      desc: 'Точка возрождения: клик по значку мешка на карте смерти. Ставится на землю, фундамент и даже на потолок (мешок висит на перекрытии). 30 ткани',
+      descEn: 'Respawn point: click the bag icon on the death map. Place on ground, deck or even a ceiling (bag hangs under it). 30 cloth' }
   ];
   // углы деталей на колесе (экранные, 0° = вправо): ✅ v0.9.8b 10 сегментов
-  // по 36° (верстак добавлен 10-й деталью — 9 углов давали NaN-позицию:
-  // кнопка улетала в левый-верхний угол и рисовалась иконкой потолка)
-  var PIECE_ANGLES = [0, 36, 72, 108, 144, 180, 216, 252, 288, 324];
+  // по 36° (верстак добавлен 10-й деталью — 9 углов давали NaN-позицию).
+  // ✅ v0.10.0: мешок — 11-я деталь, 360/11 ≈ 32.73° (иначе 11-я кнопка
+  // снова улетела бы в угол с NaN-позицией — та же история, что с 10-й)
+  var PIECE_ANGLES = [0, 32.73, 65.45, 98.18, 130.91, 163.64, 196.36,
+    229.09, 261.82, 294.55, 327.27];
   var EDGE_TY = { w: 1, wi: 1, dw: 1, dr: 1 };   // краевые детали (на край фундамента)
 
   function L(ru, en) {
@@ -252,6 +259,291 @@ window.BrixBuilding = (function () {
     return t;
   }
 
+  /* ============================================================
+     ✅ v0.9.4 ТЕКСТУРЫ УРОВНЕЙ ПОСТРОЕК (canvas 512×512):
+     · солома — жёлтые пучки-волокна с перевязками (thatch);
+     · камень — кладка из неровных серых камней с тёмными швами;
+     · металл — тёмные стальные листы с заклёпками и царапинами
+     У каждого уровня СВОЯ геометрическая детализация (см. tierAccent),
+     не только текстура — уровни различимы с первого взгляда
+     ============================================================ */
+  function strawCanvas() {
+    var S = 512;
+    var c = document.createElement('canvas');
+    c.width = c.height = S;
+    var x = c.getContext('2d');
+    x.fillStyle = '#b9983e';
+    x.fillRect(0, 0, S, S);
+    /* пучки соломы: наклонные волокна тёплых оттенков */
+    for (var i = 0; i < 460; i++) {
+      var sx = Math.random() * S, sy = Math.random() * S;
+      var len = 40 + Math.random() * 90, ang = -0.45 + Math.random() * 0.9;
+      var tone = Math.random();
+      x.strokeStyle = tone < 0.5
+        ? 'rgba(' + (176 + Math.random() * 40 | 0) + ',' + (142 + Math.random() * 30 | 0) + ',52,0.85)'
+        : 'rgba(' + (198 + Math.random() * 30 | 0) + ',' + (168 + Math.random() * 24 | 0) + ',88,0.8)';
+      x.lineWidth = 1.6 + Math.random() * 2.6;
+      x.beginPath();
+      x.moveTo(sx, sy);
+      x.lineTo(sx + Math.sin(ang) * len, sy + Math.cos(ang) * len * 0.4);
+      x.stroke();
+    }
+    /* перевязки: тёмные горизонтальные ряды-обвязка */
+    for (var r = 0; r < 5; r++) {
+      var ry = 40 + r * 100 + Math.random() * 12;
+      x.fillStyle = 'rgba(74,56,18,0.55)';
+      x.fillRect(0, ry, S, 9 + Math.random() * 6);
+      x.fillStyle = 'rgba(240,214,140,0.28)';
+      x.fillRect(0, ry - 4, S, 3);
+    }
+    var img = x.getImageData(0, 0, S, S), dd = img.data;
+    for (var ii = 0; ii < dd.length; ii += 4) {
+      var n2 = (Math.random() * 2 - 1) * 10;
+      dd[ii] += n2; dd[ii + 1] += n2; dd[ii + 2] += n2;
+    }
+    x.putImageData(img, 0, 0);
+    return c;
+  }
+  /* ============================================================
+     ✅ v0.10.0 ТЕКСТУРА КАМНЯ — ПОЛНАЯ ЗАМЕНА («детская» кладка с
+     круглыми кирпичиками и блесками убрана). Новая — реалистичная,
+     шероховатая, детализированная:
+     · неровные ВАЛУНЫ неправильной формы (полигоны с рваными краями),
+       у каждого свой оттенок и затенение (свет сверху-слева);
+     · тёмные швы-раствор с тенью по краям валунов;
+     · трещины и сколы, крап зерна (многослойный value-noise);
+     · ОТДЕЛЬНАЯ карта высот (bumpMap) — швы утоплены, поверхность
+       камня бугристая: на свету виден настоящий рельеф, не наклейка
+     ============================================================ */
+  function stoneCanvas() {
+    var S = 512;
+    var c = document.createElement('canvas');
+    c.width = c.height = S;
+    var x = c.getContext('2d');
+    var N = window.BrixNoise;
+    var rnd = N ? null : null;
+    /* детерминированный генератор (текстура одинакова у всех клиентов) */
+    var seed = 20177;
+    function sr() {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    }
+    function fbm(px, py) {
+      return N ? N.fbm(px * 5.3, py * 5.3, 4) : (sr() * 0.6 + 0.2);
+    }
+    /* 1) раствор: тёмно-серый с неровным тоном */
+    x.fillStyle = '#3d3a36';
+    x.fillRect(0, 0, S, S);
+    (function () {   // шум по раствору
+      var im = x.getImageData(0, 0, S, S), dd = im.data;
+      for (var i = 0; i < dd.length; i += 4) {
+        var v = (sr() - 0.5) * 26 + (fbm((i / 4) % S, Math.floor((i / 4) / S)) - 0.5) * 30;
+        dd[i] += v; dd[i + 1] += v; dd[i + 2] += v * 0.9;
+      }
+      x.putImageData(im, 0, 0);
+    })();
+    /* 2) ВАЛУНЫ: неправильные многоугольники в шахматно-смещённых
+          ячейках; соседние ячейки дают вариативность размера */
+    var rows = 5, cols = 6;
+    for (var r = 0; r < rows; r++) {
+      for (var cc = 0; cc < cols; cc++) {
+        var cw = S / cols, ch = S / rows;
+        var cx = (cc + (r % 2 ? 0.5 : 0.18)) * cw + (sr() - 0.5) * cw * 0.2;
+        var cy = (r + 0.5) * ch + (sr() - 0.5) * ch * 0.2;
+        var rad = Math.min(cw, ch) * (0.40 + sr() * 0.22);
+        var tone = 0.72 + fbm(r * 3.1 + cc * 7.7, cc * 4.3 + r * 9.1) * 0.55;
+        var gR = Math.round(148 * tone), gG = Math.round(143 * tone), gB = Math.round(133 * tone);
+        /* валун: 12 вершин, СИЛЬНО рваный контур (углы сохраним:
+           сглаживание только точечное, без «яиц») */
+        var pts = [];
+        var K = 12;
+        for (var k = 0; k < K; k++) {
+          var ang = k / K * Math.PI * 2 + (sr() - 0.5) * 0.3;
+          var rr = rad * (0.62 + sr() * 0.55);
+          pts.push([cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr * 0.82]);
+        }
+        x.beginPath();
+        x.moveTo(pts[0][0], pts[0][1]);
+        for (var k2 = 1; k2 <= K; k2++) {
+          var p0 = pts[k2 % K], pp = pts[k2 - 1];
+          /* срезанный угол: чуть-чуть скругляем вершину, грань остаётся */
+          x.lineTo(pp[0], pp[1]);
+          x.lineTo((pp[0] + p0[0]) / 2 + (sr() - 0.5) * 3,
+                   (pp[1] + p0[1]) / 2 + (sr() - 0.5) * 3);
+        }
+        x.closePath();
+        /* тень-шов вокруг валуна (тоньше и мягче) */
+        x.strokeStyle = 'rgba(18,15,12,0.8)';
+        x.lineWidth = 5;
+        x.stroke();
+        x.fillStyle = 'rgb(' + gR + ',' + gG + ',' + gB + ')';
+        x.fill();
+        x.save();
+        x.clip();
+        /* объём: свет сверху-слева, тень снизу-справа */
+        var sg = x.createLinearGradient(cx - rad, cy - rad, cx + rad, cy + rad);
+        sg.addColorStop(0, 'rgba(236,232,220,0.30)');
+        sg.addColorStop(0.45, 'rgba(0,0,0,0)');
+        sg.addColorStop(1, 'rgba(20,16,12,0.42)');
+        x.fillStyle = sg;
+        x.fillRect(cx - rad * 1.2, cy - rad * 1.2, rad * 2.4, rad * 2.4);
+        /* крап и пятна (шероховатость) */
+        for (var sp = 0; sp < 260; sp++) {
+          var px = cx + (sr() - 0.5) * rad * 2.1;
+          var py = cy + (sr() - 0.5) * rad * 1.9;
+          var a = 0.05 + sr() * 0.14;
+          x.fillStyle = sr() > 0.5 ? 'rgba(238,232,218,' + a.toFixed(3) + ')'
+                                   : 'rgba(30,26,22,' + a.toFixed(3) + ')';
+          var sz2 = 0.6 + sr() * 1.9;
+          x.fillRect(px, py, sz2, sz2);
+        }
+        /* слоистость: 2–4 горизонтальные тёмные полосы-страты */
+        var strata = 2 + Math.floor(sr() * 3);
+        for (var st = 0; st < strata; st++) {
+          var sy = cy - rad * 0.8 + (st + sr() * 0.6) * (rad * 1.6 / strata);
+          x.fillStyle = 'rgba(28,24,20,' + (0.10 + sr() * 0.14).toFixed(3) + ')';
+          x.fillRect(cx - rad * 1.2, sy, rad * 2.4, 2 + sr() * 4);
+        }
+        /* сколы на кромке: тёмные «зубцы» по краю валуна */
+        for (var chp = 0; chp < 5; chp++) {
+          var ca = sr() * Math.PI * 2;
+          var exx = cx + Math.cos(ca) * rad * 0.72, eyy = cy + Math.sin(ca) * rad * 0.62;
+          x.fillStyle = 'rgba(24,20,16,' + (0.16 + sr() * 0.2).toFixed(3) + ')';
+          x.beginPath();
+          x.ellipse(exx, eyy, 3 + sr() * 7, 2 + sr() * 5, ca, 0, Math.PI * 2);
+          x.fill();
+        }
+        /* трещина на части валунов */
+        if (sr() > 0.62) {
+          x.strokeStyle = 'rgba(24,20,16,0.5)';
+          x.lineWidth = 1.3;
+          x.beginPath();
+          var qx = cx + (sr() - 0.5) * rad, qy = cy - rad * 0.7;
+          x.moveTo(qx, qy);
+          for (var qk = 0; qk < 5; qk++) {
+            qx += (sr() - 0.5) * rad * 0.5;
+            qy += rad * 0.3 * (0.6 + sr() * 0.5);
+            x.lineTo(qx, qy);
+          }
+          x.stroke();
+        }
+        x.restore();
+      }
+    }
+    /* 3) общий тонкий шум-зерно поверх всего */
+    (function () {
+      var im3 = x.getImageData(0, 0, S, S), dd3 = im3.data;
+      for (var j = 0; j < dd3.length; j += 4) {
+        var v3 = (sr() - 0.5) * 14;
+        dd3[j] += v3; dd3[j + 1] += v3; dd3[j + 2] += v3;
+      }
+      x.putImageData(im3, 0, 0);
+    })();
+    return c;
+  }
+  /** ✅ v0.10.0: КАРТА ВЫСОТ камня для bumpMap — швы утоплены (тёмное =
+      низко), поверхность валунов бугристая. Рельеф виден на свету */
+  function stoneBumpCanvas() {
+    var S = 256;
+    var c = document.createElement('canvas');
+    c.width = c.height = S;
+    var x = c.getContext('2d');
+    var seed = 20177;   // ТОТ ЖЕ сид раскладки, что у цвета
+    function sr() {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed / 0x7fffffff;
+    }
+    x.fillStyle = '#2a2a2a';   // раствор — низко
+    x.fillRect(0, 0, S, S);
+    var rows = 5, cols = 6;
+    for (var r = 0; r < rows; r++) {
+      for (var cc = 0; cc < cols; cc++) {
+        var cw = S / cols, ch = S / rows;
+        var cx = (cc + (r % 2 ? 0.5 : 0.18)) * cw + (sr() - 0.5) * cw * 0.2;
+        var cy = (r + 0.5) * ch + (sr() - 0.5) * ch * 0.2;
+        var rad = Math.min(cw, ch) * (0.40 + sr() * 0.22);
+        var pts = [];
+        var K = 9;
+        for (var k = 0; k < K; k++) {
+          var ang = k / K * Math.PI * 2 + (sr() - 0.5) * 0.22;
+          var rr = rad * (0.78 + sr() * 0.4);
+          pts.push([cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr * 0.86]);
+        }
+        x.beginPath();
+        x.moveTo(pts[0][0], pts[0][1]);
+        for (var k2 = 1; k2 <= K; k2++) {
+          var p0 = pts[k2 % K], pp = pts[k2 - 1];
+          x.quadraticCurveTo(pp[0], pp[1], (pp[0] + p0[0]) / 2, (pp[1] + p0[1]) / 2);
+        }
+        x.closePath();
+        x.fillStyle = '#c8c8c8';   // камень — высоко
+        x.fill();
+        /* бугристость внутри: пятна светлее/темнее */
+        for (var sp = 0; sp < 120; sp++) {
+          var v = Math.round(150 + (sr() - 0.5) * 90);
+          x.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
+          var px = cx + (sr() - 0.5) * rad * 2, py = cy + (sr() - 0.5) * rad * 1.8;
+          x.fillRect(px, py, 1 + sr() * 2.4, 1 + sr() * 2.4);
+        }
+      }
+    }
+    /* сгладить края швов — bump без «лесенки» */
+    try { x.filter = 'blur(1.5px)'; x.drawImage(c, 0, 0); x.filter = 'none'; } catch (eF) {}
+    return c;
+  }
+  function metalCanvas() {
+    var S = 512;
+    var c = document.createElement('canvas');
+    c.width = c.height = S;
+    var x = c.getContext('2d');
+    var gr = x.createLinearGradient(0, 0, S, S);
+    /* ✅ v0.9.5: металл СВЕТЛЕЕ (просьба игрока — «метал стенка очень тёмная») */
+    gr.addColorStop(0, '#a7aeba');
+    gr.addColorStop(0.5, '#949ba6');
+    gr.addColorStop(1, '#868d99');
+    x.fillStyle = gr;
+    x.fillRect(0, 0, S, S);
+    /* стыки листов */
+    x.strokeStyle = 'rgba(45,50,56,0.9)';
+    x.lineWidth = 5;
+    for (var p = 1; p < 4; p++) {
+      x.beginPath(); x.moveTo(p * S / 4, 0); x.lineTo(p * S / 4, S); x.stroke();
+      x.beginPath(); x.moveTo(0, p * S / 4); x.lineTo(S, p * S / 4); x.stroke();
+    }
+    x.strokeStyle = 'rgba(200,210,220,0.12)';
+    x.lineWidth = 2;
+    for (var p2 = 1; p2 < 4; p2++) {
+      x.beginPath(); x.moveTo(p2 * S / 4 + 4, 0); x.lineTo(p2 * S / 4 + 4, S); x.stroke();
+    }
+    /* царапины */
+    for (var i = 0; i < 240; i++) {
+      x.strokeStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.2)';
+      x.lineWidth = 0.8 + Math.random() * 1.4;
+      var xx = Math.random() * S, yy = Math.random() * S;
+      x.beginPath(); x.moveTo(xx, yy);
+      x.lineTo(xx + (Math.random() * 60 - 30), yy + (Math.random() * 8 - 4));
+      x.stroke();
+    }
+    /* заклёпки по стыкам */
+    for (var p3 = 0; p3 <= 4; p3++) {
+      for (var q = 0; q <= 4; q++) {
+        var rx2 = p3 * S / 4, ry2 = q * S / 4;
+        for (var dx = -1; dx <= 1; dx += 2) {
+          for (var dy = -1; dy <= 1; dy += 2) {
+            var cx2 = rx2 + dx * 14, cy2 = ry2 + dy * 14;
+            var rg = x.createRadialGradient(cx2 - 1, cy2 - 1, 0.4, cx2, cy2, 5);
+            rg.addColorStop(0, 'rgba(215,220,228,0.95)');
+            rg.addColorStop(0.6, 'rgba(90,96,104,0.9)');
+            rg.addColorStop(1, 'rgba(20,22,24,0.6)');
+            x.fillStyle = rg;
+            x.beginPath(); x.arc(cx2, cy2, 4.4, 0, Math.PI * 2); x.fill();
+          }
+        }
+      }
+    }
+    return c;
+  }
+
   /* ---------- материалы/геометрии (общие, создаются в init) ---------- */
   var _mat = null, _geo = null, _disposables = [];
 
@@ -262,6 +554,14 @@ window.BrixBuilding = (function () {
     var postTex = canvasTex(woodCanvas({ planks: 3, vertical: true, tone: [110, 78, 44] }));
     var leafTex = canvasTex(woodCanvas({ planks: 5, vertical: true, tone: [124, 89, 50] }));
     var chestTex = canvasTex(woodCanvas({ planks: 5, tone: [121, 86, 50] }));   // ✅ v0.4.22
+    /* ✅ v0.9.4: текстуры уровней — солома/камень/металл */
+    var strawTex = canvasTex(strawCanvas());
+    var stoneTex = canvasTex(stoneCanvas());
+    /* ✅ v0.10.0: bump-карта камня (не sRGB — данные высот) */
+    var stoneBumpTex = new THREE.CanvasTexture(stoneBumpCanvas());
+    stoneBumpTex.wrapS = stoneBumpTex.wrapT = THREE.RepeatWrapping;
+    stoneBumpTex.anisotropy = 8;
+    var metalTex = canvasTex(metalCanvas());
     _mat = {
       deck: new THREE.MeshStandardMaterial({ map: deckTex, roughness: 0.88, metalness: 0.02 }),
       wall: new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.9, metalness: 0.02 }),
@@ -278,9 +578,28 @@ window.BrixBuilding = (function () {
       chestWood: new THREE.MeshStandardMaterial({ map: chestTex, roughness: 0.85, metalness: 0.02 }),
       chestDark: new THREE.MeshStandardMaterial({ color: 0x392c1c, roughness: 0.92, metalness: 0.02 }),
       chestIron: new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.5, metalness: 0.6 }),
-      chestBrass: new THREE.MeshStandardMaterial({ color: 0xb08d3f, roughness: 0.42, metalness: 0.65 })
+      chestBrass: new THREE.MeshStandardMaterial({ color: 0xb08d3f, roughness: 0.42, metalness: 0.65 }),
+      /* ✅ v0.9.4 УРОВНИ ПОСТРОЕК: солома / камень / металл — свои материалы
+         (основной + акцентный для деталей). Дерево — обычные материалы выше */
+      straw: new THREE.MeshStandardMaterial({ map: strawTex, roughness: 0.96, metalness: 0.0 }),
+      /* ✅ v0.10.0: реалистичный камень + bumpMap (швы утоплены,
+         поверхность бугристая), шероховатость выше — матовый, не «пластик» */
+      stone: new THREE.MeshStandardMaterial({ map: stoneTex,
+        bumpMap: stoneBumpTex, bumpScale: 0.38,
+        roughness: 0.97, metalness: 0.0 }),
+      stoneDark: new THREE.MeshStandardMaterial({ color: 0x6e6961, roughness: 0.92, metalness: 0.02 }),
+      metal: new THREE.MeshStandardMaterial({ map: metalTex, roughness: 0.5, metalness: 0.45 }),
+      metalDark: new THREE.MeshStandardMaterial({ color: 0x5f676f, roughness: 0.5, metalness: 0.5 })
     };
-    _disposables.push(deckTex, wallTex, ceilTex, postTex, leafTex, chestTex);
+    _disposables.push(deckTex, wallTex, ceilTex, postTex, leafTex, chestTex,
+      strawTex, stoneTex, stoneBumpTex, metalTex);
+    /* пара материалов уровня: [основной, акцент]; дерево (1) — дефолт детали */
+    _mat.tierPair = function (tier, defMain, defAccent) {
+      if (tier === 0) return [this.straw, this.beam];
+      if (tier === 2) return [this.stone, this.stoneDark];
+      if (tier === 3) return [this.metal, this.metalDark];
+      return [defMain || this.wall, defAccent || this.beam];
+    };
     _geo = {
       deck: new THREE.BoxGeometry(CELL, DECK_T, CELL),
       wall: new THREE.BoxGeometry(CELL, WALL_H, WALL_T),
@@ -304,7 +623,7 @@ window.BrixBuilding = (function () {
       /* ✅ v0.4.10: дверь + кодовый замок */
       doorLeaf: new THREE.BoxGeometry(DW_HALF * 2 - 0.04, DW_H - 0.04, 0.09),
       lockBox: new THREE.BoxGeometry(0.3, 0.4, 0.12),
-      lockDot: new THREE.BoxGeometry(0.1, 0.1, 0.03)
+      lockDot: new THREE.BoxGeometry(0.1, 0.1, 0.03),
     };
     for (var k in _geo) _disposables.push(_geo[k]);
   }
@@ -355,6 +674,118 @@ window.BrixBuilding = (function () {
   var BUILD_DMG = { axe: 0.2, pickaxe: 0.25, ironPickaxe: 0.5, ironAxe: 1 / 3, mace: 30,
     c4: 400 };
   function buildMaxHp(ty) { return BUILD_MAX_HP[ty] || 300; }
+
+  /* ============================================================
+     ✅ v0.9.4 СИСТЕМА УЛУЧШЕНИЯ ПОСТРОЕК (киянка + Z):
+     4 уровня — СОЛОМА (0) → ДЕРЕВО (1) → КАМЕНЬ (2) → МЕТАЛЛ (3).
+     Улучшает КИЯНКА (предмет крафта): Z рядом с постройкой — колесо
+     «Дерево / Камень / Металл». Можно ПРЫГАТЬ через уровни — тогда
+     списываются ресурсы ВСЕХ промежуточных уровней (солома→металл
+     стены = 20 дерева + 25 камня + 40 фрагментов).
+     HP по уровням: 100 / 250 / 500 / 800. Лестница — только до дерева
+     (камень/металл для неё НЕДОСТУПНЫ, как просил игрок).
+     Отдельные предметы (печка/дверь/сундук/верстак) по ступеням
+     НЕ улучшаются — у них своя стоимость установки.
+     Синхронизация и сохранение: сервер (bupg → bupg всем + диск).
+     ============================================================ */
+  var TIER_HP = [100, 250, 500, 800];
+  var TIER_NAME = [
+    ['СОЛОМА', 'STRAW'], ['ДЕРЕВО', 'WOOD'], ['КАМЕНЬ', 'STONE'], ['МЕТАЛЛ', 'METAL']];
+  /* что улучшается колесом киянки (сеточные детали) */
+  var UPG_PIECES = { f: 1, w: 1, wi: 1, dw: 1, c: 1, ld: 1 };
+  /* стоимость УРОВНЯ по деталям: [солома, дерево, камень, металл];
+     null — уровень недоступен (лестница: камень/металл нельзя).
+     Солома — стоимость УСТАНОВКИ, остальные — стоимость улучшения НА этот уровень */
+  var UPG_COST = {
+    f:  [{ wood: 25 }, { wood: 20 }, { stone: 25 }, { metal: 40 }],
+    w:  [{ wood: 15 }, { wood: 20 }, { stone: 25 }, { metal: 40 }],
+    wi: [{ wood: 15 }, { wood: 20 }, { stone: 25 }, { metal: 40 }],
+    dw: [{ wood: 15 }, { wood: 20 }, { stone: 25 }, { metal: 30 }],
+    c:  [{ wood: 10 }, { wood: 15 }, { stone: 25 }, { metal: 35 }],
+    ld: [{ wood: 20 }, { wood: 25 }, null, null]
+  };
+  /* максимум хп детали с учётом уровня (level без тира — старая шкала) */
+  function buildMaxHpTier(ty, tier) {
+    if (UPG_PIECES[ty] && tier !== undefined && tier !== null) {
+      return TIER_HP[Math.max(0, Math.min(3, tier | 0))];
+    }
+    return buildMaxHp(ty);
+  }
+  /* суммарная стоимость улучшения с tierFrom на tierTo (прыжок через
+     уровни = сумма промежуточных). Возвращает { item: count } или null */
+  function upgCostSum(ty, tierFrom, tierTo) {
+    var table = UPG_COST[ty];
+    if (!table) return null;
+    var sum = {};
+    for (var t = tierFrom + 1; t <= tierTo; t++) {
+      if (!table[t]) return null;          // недоступный уровень в пути
+      for (var k in table[t]) sum[k] = (sum[k] || 0) + table[t][k];
+    }
+    return sum;
+  }
+  /* ============================================================
+     ✅ v0.9.6 СТОИМОСТЬ УСТАНОВКИ: раньше соломенная деталь ставилась
+     БЕСПЛАТНО (дерево не списывалось — баг), а сундук/печка/верстак/
+     дверь вообще не имели цены. Теперь ЛКМ с планом СПИСЫВАЕТ ресурсы:
+     сеточные детали — ставка соломенного уровня из UPG_COST[ty][0]
+     (фундамент 25 дерева, стена/окно/проём 15, потолок 10, лестница 20),
+     разовые предметы — своя цена (как в Rust):
+     сундук 25 дерева, печка 50 камня, дверь 15 дерева + 5 фрагментов,
+     верстак 50 скрапа + 100 дерева. Не хватает — призрак красный,
+     ЛКМ не ставит, тост «Не хватает ресурсов». При отказе сервера
+     (bdeny) ресурсы ВОЗВРАЩАЮТСЯ (см. refundCost в onBdeny)
+     ============================================================ */
+  var INSTALL_COST = {
+    ch: { wood: 25 },                    // сундук
+    fu: { stone: 50 },                   // печка
+    wb: { scrap: 50, wood: 100 },        // верстак
+    dr: { wood: 15, metal: 5 },          // дверь (в дверной проём)
+    /* ✅ v0.10.0: спальный мешок — из ТКАНИ (дроп сломанных кактусов) */
+    sb: { cloth: 30 }                    // спальный мешок: 30 ткани
+  };
+  /* цена установки детали (сеточные — соломенная ставка, разовые — своя) */
+  function installCost(ty) {
+    if (UPG_PIECES[ty]) return UPG_COST[ty] && UPG_COST[ty][0];
+    return INSTALL_COST[ty] || null;
+  }
+  /* хватает ли ресурсов и списать их (all-or-nothing). silent — без тостов
+     (авто-повтор установки после badopt) */
+  function payCost(cost, silent) {
+    if (!cost) return true;
+    var inv = window.BrixInventory && BrixInventory.get();
+    if (!inv) return true;               // инвентаря нет (не должен быть) — не мешаем
+    for (var k in cost) {
+      if (inv.countItem(k) < cost[k]) {
+        if (!silent && window.BrixHud) {
+          BrixHud.toast(L('Не хватает ресурсов: ' + costText(cost),
+            'Not enough resources: ' + costText(cost)), 4);
+        }
+        if (!silent && window.menuAudio) menuAudio.error();
+        return false;
+      }
+    }
+    for (var k2 in cost) inv.removeCountByItem(k2, cost[k2]);
+    return true;
+  }
+  /* вернуть списанное (сервер отказал в установке) */
+  function refundCost(cost) {
+    if (!cost) return;
+    var inv = window.BrixInventory && BrixInventory.get();
+    if (!inv) return;
+    for (var k in cost) inv.addItem(k, cost[k]);
+  }
+  /* установку можно оплатить? (для красного призрака) */
+  function canAfford(ty) {
+    var cost = installCost(ty);
+    if (!cost) return true;
+    var inv = window.BrixInventory && BrixInventory.get();
+    if (!inv) return true;
+    for (var k in cost) {
+      if (inv.countItem(k) < cost[k]) return false;
+    }
+    return true;
+  }
+  function tierOf(rec) { return (rec && rec.tier !== undefined && rec.tier !== null) ? rec.tier : 1; }
 
   var current = 'f';          // выбранная деталь
   var placeCd = 0;
@@ -414,26 +845,32 @@ window.BrixBuilding = (function () {
     return o;
   }
 
-  /** фундамент: палуба + рамка + 4 ТОЛСТЫЕ НОГИ (длина — по рельефу угла) */
+  /* ✅ v0.9.5: декорации уровней УБРАНЫ (просьба игрока — «лишние
+     квадраты/линии») — уровни различаются ТОЛЬКО материалом-текстурой */
+
+  /** фундамент: палуба + рамка + 4 ТОЛСТЫЕ НОГИ (длина — по рельефу угла)
+      ✅ v0.9.4: материалы по уровню (rec.tier) + деталировка уровня */
   function buildFoundationGroup(rec) {
+    var tier = tierOf(rec);
+    var pair = _mat.tierPair(tier, _mat.deck, _mat.beam);
     var g = new THREE.Group();
-    var deck = shadow(new THREE.Mesh(_geo.deck, _mat.deck));
+    var deck = shadow(new THREE.Mesh(_geo.deck, pair[0]));
     deck.position.y = -DECK_T / 2;
     deck.userData.bcell = key(rec.gx, rec.gz);
     g.add(deck);
 
     // рамка по периметру — палуба не «плоская доска»
-    var b1 = shadow(new THREE.Mesh(_geo.dbeamX, _mat.beam)); b1.position.set(0, -0.06, CELL / 2 - 0.08); g.add(b1);
-    var b2 = shadow(new THREE.Mesh(_geo.dbeamX, _mat.beam)); b2.position.set(0, -0.06, -(CELL / 2 - 0.08)); g.add(b2);
-    var b3 = shadow(new THREE.Mesh(_geo.dbeamZ, _mat.beam)); b3.position.set(CELL / 2 - 0.08, -0.06, 0); g.add(b3);
-    var b4 = shadow(new THREE.Mesh(_geo.dbeamZ, _mat.beam)); b4.position.set(-(CELL / 2 - 0.08), -0.06, 0); g.add(b4);
+    var b1 = shadow(new THREE.Mesh(_geo.dbeamX, pair[1])); b1.position.set(0, -0.06, CELL / 2 - 0.08); g.add(b1);
+    var b2 = shadow(new THREE.Mesh(_geo.dbeamX, pair[1])); b2.position.set(0, -0.06, -(CELL / 2 - 0.08)); g.add(b2);
+    var b3 = shadow(new THREE.Mesh(_geo.dbeamZ, pair[1])); b3.position.set(CELL / 2 - 0.08, -0.06, 0); g.add(b3);
+    var b4 = shadow(new THREE.Mesh(_geo.dbeamZ, pair[1])); b4.position.set(-(CELL / 2 - 0.08), -0.06, 0); g.add(b4);
 
     // 4 толстые ноги: нижний конец зарыт в землю на 0.45 м ниже рельефа угла
     var offs = [[-1.26, -1.26], [1.26, -1.26], [1.26, 1.26], [-1.26, 1.26]];
     for (var i = 0; i < offs.length; i++) {
       var th = _groundY(rec.gx * CELL + offs[i][0], rec.gz * CELL + offs[i][1]);
       var len = Math.max(0.2, rec.top - (th - 0.45));
-      var post = shadow(new THREE.Mesh(_geo.post, _mat.post));
+      var post = shadow(new THREE.Mesh(_geo.post, pair[1]));
       post.scale.y = len;
       post.position.set(offs[i][0], -len / 2 + 0.02, offs[i][1]);
       g.add(post);
@@ -453,13 +890,15 @@ window.BrixBuilding = (function () {
     else { g.position.set(X0 - half, rec.top, Z0); g.rotation.y = Math.PI / 2; }
   }
 
-  /** стена: плита + горизонтальная балка */
+  /** стена: плита + горизонтальная балка (✅ v0.9.4: материалы по уровню) */
   function buildWallGroup(rec) {
+    var tier = tierOf(rec);
+    var pair = _mat.tierPair(tier, _mat.wall, _mat.beam);
     var g = new THREE.Group();
-    var slab = shadow(new THREE.Mesh(_geo.wall, _mat.wall));
+    var slab = shadow(new THREE.Mesh(_geo.wall, pair[0]));
     slab.position.y = WALL_H / 2;
     g.add(slab);
-    var beam = shadow(new THREE.Mesh(_geo.wbeam, _mat.beam));
+    var beam = shadow(new THREE.Mesh(_geo.wbeam, pair[1]));
     beam.position.y = WALL_H * 0.48;
     g.add(beam);
     placeEdge(g, rec);
@@ -467,12 +906,15 @@ window.BrixBuilding = (function () {
   }
 
   /** ✅ v0.4.10 ОКНО: стена с проёмом (низ/верх/бока) + подоконник и
-      перемычка. Сквозь проём видно и летит пуля; игрок перелазит прыжком */
+      перемычка. Сквозь проём видно и летит пуля; игрок перелазит прыжком
+      ✅ v0.9.4: материалы по уровню */
   function buildWindowGroup(rec) {
+    var tier = tierOf(rec);
+    var pair = _mat.tierPair(tier, _mat.wall, _mat.beam);
     var g = new THREE.Group();
     var parts = [];
     function part(geo, x, y, mat) {
-      var m = shadow(new THREE.Mesh(geo, mat || _mat.wall));
+      var m = shadow(new THREE.Mesh(geo, mat || pair[0]));
       m.position.set(x, y, 0);
       m.userData.bwin = rec.id;
       g.add(m); parts.push(m);
@@ -482,19 +924,22 @@ window.BrixBuilding = (function () {
     part(_geo.wiTop, 0, WI_Y1 + (WALL_H - WI_Y1) / 2);    // над окном
     part(_geo.wiSide, -(CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);   // слева
     part(_geo.wiSide, (CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);    // справа
-    part(_geo.wiSill, 0, WI_Y0, _mat.beam);               // подоконник
-    part(_geo.wiLintel, 0, WI_Y1, _mat.beam);             // перемычка
+    part(_geo.wiSill, 0, WI_Y0, pair[1]);                 // подоконник
+    part(_geo.wiLintel, 0, WI_Y1, pair[1]);               // перемычка
     placeEdge(g, rec);
     return { group: g, slab: parts[0], solids: parts.slice(1) };
   }
 
   /** ✅ v0.4.10 ДВЕРНОЙ ПРОЁМ: 2 столба + перемычка + наличники.
-      Проём 1.14×2.2 м — свободно проходит игрок, позже — дверь */
+      Проём 1.14×2.2 м — свободно проходит игрок, позже — дверь
+      ✅ v0.9.4: материалы по уровню */
   function buildDoorwayGroup(rec) {
+    var tier = tierOf(rec);
+    var pair = _mat.tierPair(tier, _mat.wall, _mat.beam);
     var g = new THREE.Group();
     var parts = [];
     function part(geo, x, y, mat) {
-      var m = shadow(new THREE.Mesh(geo, mat || _mat.wall));
+      var m = shadow(new THREE.Mesh(geo, mat || pair[0]));
       m.position.set(x, y, 0);
       g.add(m); parts.push(m);
       return m;
@@ -502,9 +947,9 @@ window.BrixBuilding = (function () {
     part(_geo.dwSide, -(CELL / 2 + DW_HALF) / 2, WALL_H / 2);   // столб слева
     part(_geo.dwSide, (CELL / 2 + DW_HALF) / 2, WALL_H / 2);    // столб справа
     part(_geo.dwTop, 0, DW_H + (WALL_H - DW_H) / 2);            // перемычка
-    part(_geo.dwTrimV, -(DW_HALF + 0.06), DW_H / 2, _mat.beam); // наличник слева
-    part(_geo.dwTrimV, DW_HALF + 0.06, DW_H / 2, _mat.beam);    // наличник справа
-    part(_geo.dwTrimH, 0, DW_H + 0.06, _mat.beam);              // наличник сверху
+    part(_geo.dwTrimV, -(DW_HALF + 0.06), DW_H / 2, pair[1]);   // наличник слева
+    part(_geo.dwTrimV, DW_HALF + 0.06, DW_H / 2, pair[1]);      // наличник справа
+    part(_geo.dwTrimH, 0, DW_H + 0.06, pair[1]);                // наличник сверху
     placeEdge(g, rec);
     return { group: g, slab: parts[0], solids: parts.slice(1) };
   }
@@ -570,22 +1015,43 @@ window.BrixBuilding = (function () {
     dot.position.set(DW_HALF - 0.16, 1.18, 0.17);
     dot.userData.bid = rec.id; dot.userData.bdot = 1;
     pivot.add(dot);
+    /* ✅ v0.9.4 КОДОВЫЙ ЗАМОК С ДВУХ СТОРОН (просьба игрока): второй
+       комплект замок+хитбокс+лампа на ОБРАТНОЙ стороне полотна (z<0) —
+       ставится сразу, контролируется и открывается с обеих сторон двери.
+       Лампы и хитбоксы делят состояние rec.hc (updateLight красит обе) */
+    var lock2 = shadow(new THREE.Mesh(_geo.lockBox, _mat.lock));
+    lock2.position.set(DW_HALF - 0.16, 1.42, -0.1);
+    lock2.userData.bid = rec.id; lock2.userData.block = 1;
+    pivot.add(lock2);
+    var lockHit2 = lockHitMesh();
+    lockHit2.position.set(DW_HALF - 0.22, 1.4, -0.14);
+    lockHit2.userData.bid = rec.id; lockHit2.userData.block = 1;
+    lockHit2.renderOrder = -1;
+    pivot.add(lockHit2);
+    var dot2 = new THREE.Mesh(_geo.lockDot, (rec.hc ? _mat.lampOff : _mat.lampOn));
+    dot2.position.set(DW_HALF - 0.16, 1.18, -0.17);
+    dot2.userData.bid = rec.id; dot2.userData.bdot = 1;
+    pivot.add(dot2);
     pivot.rotation.y = rec.open ? DOOR_OPEN_ANGLE : 0;
     g.add(pivot);
     parts.push(leaf); parts.push(lock);
     placeEdge(g, rec);
     return { group: g, slab: parts[0], solids: parts.slice(1),
-      leafPivot: pivot, leaf: leaf, lock: lock, dot: dot, lockHit: lockHit };
+      leafPivot: pivot, leaf: leaf, lock: lock, dot: dot, lockHit: lockHit,
+      lock2: lock2, dot2: dot2, lockHit2: lockHit2 };
   }
 
-  /** потолок: плита + 2 лага снизу (видны из комнаты). Ноль — НИЗ плиты */
+  /** потолок: плита + 2 лага снизу (видны из комнаты). Ноль — НИЗ плиты
+      ✅ v0.9.4: материалы по уровню */
   function buildCeilingGroup(rec) {
+    var tier = tierOf(rec);
+    var pair = _mat.tierPair(tier, _mat.ceil, _mat.beam);
     var g = new THREE.Group();
-    var slab = shadow(new THREE.Mesh(_geo.ceil, _mat.ceil));
+    var slab = shadow(new THREE.Mesh(_geo.ceil, pair[0]));
     slab.position.y = CEIL_T / 2;
     g.add(slab);
-    var j1 = shadow(new THREE.Mesh(_geo.joist, _mat.beam)); j1.position.set(0, -0.075, 0.75); g.add(j1);
-    var j2 = shadow(new THREE.Mesh(_geo.joist, _mat.beam)); j2.position.set(0, -0.075, -0.75); g.add(j2);
+    var j1 = shadow(new THREE.Mesh(_geo.joist, pair[1])); j1.position.set(0, -0.075, 0.75); g.add(j1);
+    var j2 = shadow(new THREE.Mesh(_geo.joist, pair[1])); j2.position.set(0, -0.075, -0.75); g.add(j2);
     g.position.set(rec.gx * CELL, rec.top, rec.gz * CELL);
     return { group: g, slab: slab };
   }
@@ -696,6 +1162,13 @@ window.BrixBuilding = (function () {
       riserU: new THREE.BoxGeometry(LDR.FL_W, LDR.UP_RISE, LDR.UP_RUN),
       treadL: new THREE.BoxGeometry(LDR.FL_W + 0.08, 0.055, LDR.LO_RUN + 0.05),
       treadU: new THREE.BoxGeometry(LDR.FL_W + 0.08, 0.055, LDR.UP_RUN + 0.05),
+      /* ✅ v0.9.6 ЗАДЕРЖКА ВЕРХА: последняя ступень ДОТЯГИВАЕТСЯ до края
+         клетки — раньше между ней и потолком соседней клетки оставалась
+         микрощель ~15 см, и игрок, шагнув вперёд с верхней ступени,
+         ПАДАЛ СКВОЗЬ неё вниз (floorAt там не держал). Теперь площадка
+         0.15×1.3 м закрывает щель и на вид, и по коллизии, и по ходьбе */
+      capTread: new THREE.BoxGeometry(LDR.FL_W + 0.08, 0.055, CELL / 2 - LDR.Z_F + 0.05),
+      capRiser: new THREE.BoxGeometry(LDR.FL_W, LDR.UP_RISE, CELL / 2 - LDR.Z_F),
       landing: new THREE.BoxGeometry(2.7, 0.12, 1.2),
       post: new THREE.BoxGeometry(0.14, 1.5, 0.14)
     };
@@ -711,6 +1184,8 @@ window.BrixBuilding = (function () {
 
   function buildLadderGroup(rec) {
     var G = ladderGeo();
+    var tier = tierOf(rec);
+    var pair = _mat.tierPair(tier, _mat.deck, _mat.beam);
     var g = new THREE.Group();
     var first = null;
     function box(geo, mat, x, y, z) {
@@ -726,24 +1201,32 @@ window.BrixBuilding = (function () {
     for (k = 0; k < LDR.LO_N; k++) {
       y = LDR.LO_RISE * (k + 1);
       zc = LDR.Z_F - LDR.LO_RUN * k - LDR.LO_RUN / 2;
-      box(G.riserL, _mat.beam, -0.7, y - LDR.LO_RISE / 2, zc);
-      box(G.treadL, _mat.deck, -0.7, y + 0.0275, zc);   // плашка с напуском
+      box(G.riserL, pair[1], -0.7, y - LDR.LO_RISE / 2, zc);
+      box(G.treadL, pair[0], -0.7, y + 0.0275, zc);   // плашка с напуском
     }
     // задняя площадка на 1.62 м + 4 стойки к палубе
-    box(G.landing, _mat.deck, 0, LDR.MID - 0.06, -0.75);
+    box(G.landing, pair[0], 0, LDR.MID - 0.06, -0.75);
     var px = [-1.25, 1.25], pz = [-1.25, -0.25];
     for (k = 0; k < 2; k++) {
       for (j = 0; j < 2; j++) {
-        box(G.post, _mat.beam, px[k], LDR.MID / 2 - 0.06, pz[j]);
+        box(G.post, pair[1], px[k], LDR.MID / 2 - 0.06, pz[j]);
       }
     }
     // верхний марш: 6 ступеней справа (от площадки вперёд, к переднему краю)
     for (j = 0; j < LDR.UP_N; j++) {
       y = LDR.MID + LDR.UP_RISE * (j + 1);
       zc = LDR.Z_B + LDR.UP_RUN * j + LDR.UP_RUN / 2;
-      box(G.riserU, _mat.beam, 0.7, y - LDR.UP_RISE / 2, zc);
-      box(G.treadU, _mat.deck, 0.7, y + 0.0275, zc);
+      box(G.riserU, pair[1], 0.7, y - LDR.UP_RISE / 2, zc);
+      box(G.treadU, pair[0], 0.7, y + 0.0275, zc);
     }
+    /* ✅ v0.9.6: задержка верха — верхняя ступень дотягивается до края
+       клетки (щель к потолку соседа закрыта — см. ladderGeo capTread) */
+    box(G.capRiser, pair[1], 0.7,
+      LDR.MID + LDR.UP_RISE * LDR.UP_N - LDR.UP_RISE / 2,
+      (LDR.Z_F + CELL / 2) / 2);
+    box(G.capTread, pair[0], 0.7,
+      LDR.MID + LDR.UP_RISE * LDR.UP_N + 0.0275,
+      (LDR.Z_F + CELL / 2) / 2);
     g.position.set(rec.gx * CELL, rec.top, rec.gz * CELL);
     return { group: g, slab: first };
   }
@@ -760,7 +1243,13 @@ window.BrixBuilding = (function () {
       return rec.top + LDR.LO_RISE * (k + 1);
     }
     if (lz >= -1.35 && lz < LDR.Z_B) return rec.top + LDR.MID;   // площадка
-    if (lx >= LDR.UP_X0 && lx <= LDR.UP_X1 && lz >= LDR.Z_B && lz <= LDR.Z_F) {
+    /* ✅ v0.9.6: верхний марш держит до САМОГО КРАЯ клетки (lz ≤ 1.5):
+       полоса 1.35..1.5 перед последней ступенью раньше была дырой —
+       floorAt возвращал null, игрок «проваливался» в микрощель между
+       лестницей и потолком соседней клетки. Теперь высота верхней
+       ступени (3.24 = верх потолка) продолжается до края — шаг с
+       лестницы на потолок БЕЗ провала (j зажат на последней ступени) */
+    if (lx >= LDR.UP_X0 && lx <= LDR.UP_X1 && lz >= LDR.Z_B && lz <= CELL / 2) {
       j = Math.floor((lz - LDR.Z_B) / LDR.UP_RUN);
       if (j < 0) j = 0; if (j > LDR.UP_N - 1) j = LDR.UP_N - 1;
       return rec.top + LDR.MID + LDR.UP_RISE * (j + 1);
@@ -769,15 +1258,20 @@ window.BrixBuilding = (function () {
   }
 
   /* ============================================================
-     ✅ v0.4.44 ПЕЧКА (ty 'fu'): ОДИН МЕШ с хорошей текстурой (просьба
-     игрока «модель печки не из кубиков, а прям 1 меш») — вращаемая
-     каменная печь-купол (LatheGeometry по профилю: широкое основание,
-     талия, купол, устье вырезано НЕ надо — устье рисуется текстурой
-     с ИЗЛУЧАЕМЫМ огнём). Текстура — canvas 512×512: каменная кладка
-     (ряды камней, швы, подпалины у устья). Материал один (emissive
-     огня включается, когда печка ВКЛ — свечение устья изнутри)
+     ✅ v0.9.4 ПЕЧКА — НОВАЯ ДЕТАЛИРОВАННАЯ МОДЕЛЬ (просьба игрока
+     «полностью заменить модель на нормальную»). Было: один купол-
+     LatheGeometry. Стало — ПРОЦЕДУРНАЯ СБОРКА (шаблон, как у верстака,
+     один на призрак и постановку):
+       · каменный фундамент-плита с кладкой;
+       · каменный купол-топка (LatheGeometry, текстура кладки);
+       · ЛИЦЕВАЯ ТОПОЧНАЯ ДВЕРЦА: железная рама, тёмный проём,
+         РЕШЁТКА и раскалённое устье (emissive — пульсирует при горении);
+       · боковые железные стяжки-обручи;
+       · ДЫМОХОД: металлическая труба с колпаком на заднем скате;
+       · зольный лоток снизу.
+     «Перед» печки — +Z (поворот к игроку при установке не изменился)
      ============================================================ */
-  var _furnaceTex = null, _furnaceGeo = null, _furnaceMat = null;
+  var _furnaceTex = null, _furnGeoBody = null, _furnTemplate = null;
   function furnaceTex() {
     if (_furnaceTex) return _furnaceTex;
     var cv = document.createElement('canvas');
@@ -841,10 +1335,9 @@ window.BrixBuilding = (function () {
     return _furnaceTex;
   }
 
-  function furnaceGeo() {
-    if (_furnaceGeo) return _furnaceGeo;
-    /* профиль печи: от подошвы вверх — широкий низ, талия, купол;
-       точка = (радиус, высота). Один меш, высота 1.35 м */
+  /* каменный купол-топка (профиль: широкий низ, талия, купол; высота 1.35) */
+  function furnBodyGeo() {
+    if (_furnGeoBody) return _furnGeoBody;
     var pts = [
       new THREE.Vector2(0.001, 0.00),
       new THREE.Vector2(0.62, 0.00),
@@ -858,41 +1351,134 @@ window.BrixBuilding = (function () {
       new THREE.Vector2(0.14, 1.32),
       new THREE.Vector2(0.001, 1.35)
     ];
-    _furnaceGeo = new THREE.LatheGeometry(pts, 30);
-    _furnaceGeo.computeVertexNormals();
+    _furnGeoBody = new THREE.LatheGeometry(pts, 30);
+    _furnGeoBody.computeVertexNormals();
     _disposables.push({ dispose: function () {
-      if (_furnaceGeo) { _furnaceGeo.dispose(); _furnaceGeo = null; }
-      if (_furnaceMat) { _furnaceMat.dispose(); _furnaceMat = null; }
+      if (_furnGeoBody) { _furnGeoBody.dispose(); _furnGeoBody = null; }
     } });
-    return _furnaceGeo;
+    return _furnGeoBody;
   }
 
-  function furnaceMat() {
-    if (_furnaceMat) return _furnaceMat;
-    _furnaceMat = new THREE.MeshStandardMaterial({
+  /* материал камня печки (с общий emissive устья — пульс при горении) */
+  function furnStoneMat() {
+    return new THREE.MeshStandardMaterial({
       map: furnaceTex(),
       roughness: 0.94,
       metalness: 0.04,
       emissive: new THREE.Color(0xd8541e),
       emissiveIntensity: 0        // включается, когда печка горит (tick)
     });
-    return _furnaceMat;
+  }
+  function furnMetalMat() {
+    return new THREE.MeshStandardMaterial({
+      color: 0x3c4046, roughness: 0.5, metalness: 0.75
+    });
+  }
+  function furnFireMat() {
+    return new THREE.MeshStandardMaterial({
+      color: 0x1a0d06, roughness: 0.9, metalness: 0.0,
+      emissive: new THREE.Color(0xff7a1e), emissiveIntensity: 0
+    });
   }
 
-  function buildFurnaceGroup(rec) {
-    var g = new THREE.Group();
-    var mesh = shadow(new THREE.Mesh(furnaceGeo(), furnaceMat().clone()));
-    mesh.userData.bid = rec.id;
-    mesh.userData.bfu = rec.id;
-    mesh.position.y = 0.02;
-    g.add(mesh);
-    // огонь-светлячок: точечный свет внутри устья (виден при горении)
-    var fire = new THREE.PointLight(0xe08030, 0, 7, 2);
-    fire.position.set(0, 0.5, 0);
-    g.add(fire);
-    g.position.set(rec.x, rec.y || 0, rec.z);
-    if (rec.rot) g.rotation.y = rec.rot;
-    return { group: g, slab: mesh, fire: fire, body: mesh };
+  /* ============================================================
+     ✅ v0.9.5 ПЕЧКА — ПОЛНОСТЬЮ НОВАЯ МОДЕЛЬ (просьба игрока: «полностью
+     переделать, а не исправить»): каменная БАШНЯ-печь (было: гладкий
+     купол-латник) — массивное основание, сужающаяся каменная башня с
+     кладкой, каменный оголовок, ЖЕЛЕЗНЫЙ КУПОЛ-крышка с ручкой,
+     труба с колпаком-крестом, большая топочная АРКА спереди с железной
+     рамой, решёткой, ручкой-скобой и петлями, раскалённое устье
+     (пульсирует при горении), боковые вентили, зольная полочка,
+     два железных обруча. Один шаблон — призрак и постановка совпадают.
+     «Перед» — +Z (поворот к игроку при установке не изменился)
+     ============================================================ */
+  function furnTemplateGet(cb) {
+    if (!_furnTemplate) {
+      var T = new THREE.Group();
+      var stone = furnStoneMat(), metal = furnMetalMat(), fire = furnFireMat();
+      function put(geo, mat, x, y, z, name) {
+        var m = shadow(new THREE.Mesh(geo, mat));
+        m.position.set(x, y, z);
+        if (name) m.name = name;
+        T.add(m);
+        return m;
+      }
+      /* 1) массивное каменное основание-подиум (выступает за башню) */
+      put(new THREE.BoxGeometry(1.42, 0.2, 1.24), stone, 0, 0.1, 0);
+      put(new THREE.BoxGeometry(1.24, 0.14, 1.08), stone, 0, 0.26, 0);
+      /* 2) каменная БАШНЯ: сужается вверх, 12-гранник (грани = кладка) */
+      var tower = put(new THREE.CylinderGeometry(0.4, 0.56, 1.18, 12), stone,
+        0, 0.92, 0, 'furnBody');
+      /* 3) каменный оголовок-пояс под куполом */
+      put(new THREE.CylinderGeometry(0.5, 0.44, 0.18, 12), stone, 0, 1.56, 0);
+      /* 4) ЖЕЛЕЗНЫЙ КУПОЛ-крышка (приплюснутая полусфера) + ручка */
+      var dome = new THREE.Mesh(new THREE.SphereGeometry(0.44, 16, 10, 0,
+        Math.PI * 2, 0, Math.PI / 2), metal);
+      dome.scale.y = 0.58;
+      dome.position.set(0, 1.63, 0);
+      T.add(dome);
+      put(new THREE.TorusGeometry(0.055, 0.012, 6, 14), metal, 0, 1.9, 0.3);
+      /* 5) труба из купола + колпак-крест */
+      put(new THREE.CylinderGeometry(0.07, 0.095, 0.4, 10), metal, 0, 2.0, -0.14);
+      put(new THREE.BoxGeometry(0.26, 0.035, 0.035), metal, 0, 2.21, -0.14);
+      put(new THREE.BoxGeometry(0.035, 0.035, 0.26), metal, 0, 2.21, -0.14);
+      /* 6) топочная АРКА спереди: железная рама + раскалённое устье +
+         решётка + ручка-скоба + петли */
+      put(new THREE.BoxGeometry(0.62, 0.56, 0.14), metal, 0, 0.62, 0.5);
+      put(new THREE.BoxGeometry(0.46, 0.4, 0.12), fire, 0, 0.6, 0.53, 'furnHole');
+      put(new THREE.BoxGeometry(0.48, 0.05, 0.06), metal, 0, 0.5, 0.57);
+      put(new THREE.BoxGeometry(0.48, 0.05, 0.06), metal, 0, 0.72, 0.57);
+      put(new THREE.TorusGeometry(0.06, 0.014, 6, 14), metal, 0.17, 0.66, 0.6);
+      put(new THREE.BoxGeometry(0.06, 0.06, 0.07), metal, -0.26, 0.78, 0.56);
+      put(new THREE.BoxGeometry(0.06, 0.06, 0.07), metal, -0.26, 0.46, 0.56);
+      /* 7) зольная полочка снизу перед аркой */
+      put(new THREE.BoxGeometry(0.56, 0.07, 0.2), stone, 0, 0.22, 0.62);
+      /* 8) боковые вентили (тёмные прорези) */
+      put(new THREE.BoxGeometry(0.07, 0.18, 0.3), fire, 0.52, 1.05, 0);
+      put(new THREE.BoxGeometry(0.07, 0.18, 0.3), fire, -0.52, 1.05, 0);
+      /* 9) два железных обруча вокруг башни */
+      var hoopG = new THREE.TorusGeometry(0.545, 0.026, 8, 24);
+      hoopG.rotateX(Math.PI / 2);
+      put(hoopG, metal, 0, 0.5, 0);
+      var hoopG2 = new THREE.TorusGeometry(0.47, 0.026, 8, 24);
+      hoopG2.rotateX(Math.PI / 2);
+      put(hoopG2, metal, 0, 1.18, 0);
+      _furnTemplate = T;
+      _disposables.push({ dispose: function () {
+        if (_furnTemplate) {
+          _furnTemplate.traverse(function (o) {
+            if (o.isMesh && o.geometry && o.geometry.dispose) o.geometry.dispose();
+          });
+          _furnTemplate = null;
+        }
+      } });
+    }
+    cb(_furnTemplate);
+  }
+
+  function buildFurnaceGroup(rec, cb) {
+    furnTemplateGet(function (tpl) {
+      var g = tpl.clone(true);
+      /* материалы клонируются на инстанс: у каждой печки СВОЙ emissive
+         (горит/не горит — состояние per-rec, тик пишет en.body) */
+      var body = null, hole = null;
+      g.traverse(function (o) {
+        if (o.isMesh) {
+          o.material = o.material.clone();
+          if (o.name === 'furnBody') body = o;
+          if (o.name === 'furnHole') hole = o;
+          o.userData.bfu = rec.id;
+          o.userData.bid = rec.id;
+        }
+      });
+      g.position.set(rec.x, rec.y || 0, rec.z);
+      if (rec.rot) g.rotation.y = rec.rot;
+      // огонь-светлячок: точечный свет в устье (виден при горении)
+      var fire = new THREE.PointLight(0xe08030, 0, 7, 2);
+      fire.position.set(0, 0.5, 0.15);
+      g.add(fire);
+      cb({ group: g, slab: body, fire: fire, body: body, hole: hole });
+    });
   }
 
   /* ---------- реестр: применение/удаление записи ---------- */
@@ -988,6 +1574,27 @@ window.BrixBuilding = (function () {
         }
       }
     });
+    /* ✅ v0.9.4 КОЛЛАЙДЕРЫ СВОБОДНЫХ ПОСТРОЕК: сундук, печка и ВЕРСТАК
+       (просьба игрока «добавить коллайдер верстаку») теперь физические:
+       сквозь них не пройти. Поворот учтён — AABB описанного прямоугольника */
+    function rotBoxAcc(cx, cz, hx, hz, rot, y0, y1) {
+      var c = Math.abs(Math.cos(rot || 0)), s = Math.abs(Math.sin(rot || 0));
+      var ex = hx * c + hz * s, ez = hx * s + hz * c;
+      wallBoxes.push({ minX: cx - ex, maxX: cx + ex,
+        minZ: cz - ez, maxZ: cz + ez, minY: y0, maxY: y1, active: true });
+    }
+    chestRecs.forEach(function (en) {
+      var r = en.rec;
+      rotBoxAcc(r.x, r.z, 0.48, 0.32, r.rot, (r.y || 0), (r.y || 0) + 0.66);
+    });
+    furnaceRecs.forEach(function (en) {
+      var r = en.rec;
+      rotBoxAcc(r.x, r.z, 0.6, 0.6, r.rot, (r.y || 0), (r.y || 0) + 1.8);
+    });
+    benchRecs.forEach(function (en) {
+      var r = en.rec;
+      rotBoxAcc(r.x, r.z, 0.95, 0.42, r.rot, (r.y || 0), (r.y || 0) + 0.95);
+    });
     cellRecs.forEach(function (cell) {
       if (cell.f) {
         var r2 = cell.f.rec, cx = r2.gx * CELL, cz = r2.gz * CELL, h2 = CELL / 2;
@@ -1045,6 +1652,14 @@ window.BrixBuilding = (function () {
             minY: sy + LDR.MID, maxY: sy + LDR.MID + LDR.UP_RISE * (lj + 1), active: true,
             headBlock: true });  /* ✅ v0.4.46: под верхним маршем — присед */
         }
+        /* ✅ v0.9.6: задержка верха лестницы — та же микрощель 1.35..1.5
+           перед последней ступенью была и в КОЛЛИЗИЯХ: боксы закрывали
+           только до Z_F. Дописываем бокс до края клетки (под ним присед,
+           как у верхнего марша) — сбоку не пролезть, сверху ходьба */
+        wallBoxes.push({ minX: sx + LDR.UP_X0, maxX: sx + LDR.UP_X1,
+          minZ: sz + LDR.Z_F, maxZ: sz + CELL / 2,
+          minY: sy + LDR.MID, maxY: sy + LDR.MID + LDR.UP_RISE * LDR.UP_N,
+          active: true, headBlock: true });
       }
     });
   }
@@ -1062,6 +1677,7 @@ window.BrixBuilding = (function () {
     if (b.ty === 'ch') return applyChest(b, opts);
     if (b.ty === 'fu') return applyFurnace(b, opts);
     if (b.ty === 'wb') return applyWorkbench(b, opts);   /* ✅ v0.9.8 */
+    if (b.ty === 'sb') return applySleepbag(b, opts);    /* ✅ v0.10.0 */
     var cellKey = key(b.gx, b.gz);
     var canon, ekey;
 
@@ -1085,6 +1701,17 @@ window.BrixBuilding = (function () {
             if (b.own !== undefined) ex.rec.own = b.own;
             if (ch) applyDoorState(ex);
           }
+          /* ✅ v0.9.5: уровень/хп из эха (снапшот welcome, улучшение) */
+          var tChE = false;
+          if (b.tier !== undefined && ex.rec.tier !== b.tier) {
+            ex.rec.tier = b.tier;
+            tChE = true;
+          }
+          if (b.hp !== undefined) {
+            ex.rec.hp = b.hp;
+            pieceHp.set(b.id, b.hp);
+          }
+          if (tChE) applyUpgradeLook(b.id);
           return ex.rec;
         }
         // на крае уже что-то стоит (оптимистичный локальный меш или
@@ -1111,7 +1738,21 @@ window.BrixBuilding = (function () {
         : b.ty === 'c' ? (b.lv === 1 ? 'c1' : 'c')
         : b.ty === 'ld' ? 'ld' : 'c';
       if (cell[slot]) {
-        if (cell[slot].rec.id === b.id) return cell[slot].rec;   // эхо
+        if (cell[slot].rec.id === b.id) {
+          /* ✅ v0.9.5: эхо/снимок несёт УРОВЕНЬ и ХП — принять; тир сменился —
+             перестроить вид (солома/дерево/камень/металл) */
+          var tCh0 = false;
+          if (b.tier !== undefined && cell[slot].rec.tier !== b.tier) {
+            cell[slot].rec.tier = b.tier;
+            tCh0 = true;
+          }
+          if (b.hp !== undefined) {
+            cell[slot].rec.hp = b.hp;
+            pieceHp.set(b.id, b.hp);
+          }
+          if (tCh0) applyUpgradeLook(b.id);
+          return cell[slot].rec;
+        }
         // ключ тот же, id новый (локальная → серверная): переставляем id
         var oldId = cell[slot].rec.id;
         cell[slot].rec.id = b.id;
@@ -1121,12 +1762,22 @@ window.BrixBuilding = (function () {
           pieceById.delete(oldId);
           pieceHp.delete(oldId);
           pieceById.set(b.id, cell[slot]);
-          pieceHp.set(b.id, b.hp !== undefined ? b.hp : buildMaxHp(b.ty));
+          pieceHp.set(b.id, b.hp !== undefined ? b.hp : buildMaxHpTier(b.ty, b.tier));
           cell[slot].group.traverse(function (o) {
             if (o.isMesh && o.userData.bid === oldId) o.userData.bid = b.id;
           });
         }
         if (slot === 'f') fTop.set(cellKey, b.top);
+        /* ✅ v0.9.5: серверный рекорд несёт tier/hp — принять; тир сменился
+           (локальная была соломой, сервер прислал дерево/камень/металл) —
+           ПЕРЕСТРОИТЬ вид детали */
+        var tCh = false;
+        if (b.tier !== undefined && cell[slot].rec.tier !== b.tier) {
+          cell[slot].rec.tier = b.tier;
+          tCh = true;
+        }
+        if (b.hp !== undefined) cell[slot].rec.hp = b.hp;
+        if (tCh) applyUpgradeLook(b.id);
         return cell[slot].rec;
       }
     }
@@ -1165,6 +1816,9 @@ window.BrixBuilding = (function () {
       entry.leafPivot = built.leafPivot; entry.leaf = built.leaf;
       entry.lock = built.lock; entry.dot = built.dot;
       entry.lockHit = built.lockHit || null;
+      /* ✅ v0.9.4: второй замок (обратная сторона двери) */
+      entry.lock2 = built.lock2 || null; entry.dot2 = built.dot2 || null;
+      entry.lockHit2 = built.lockHit2 || null;
       built.slab.userData.bedge = ekey;
       rayTargets.push(built.slab);
       pushSolids(entry);
@@ -1207,7 +1861,7 @@ window.BrixBuilding = (function () {
     hitGroups.push(entry.group);
     pieceById.set(b.id, entry);
     if (pieceHp.get(b.id) === undefined) {
-      pieceHp.set(b.id, (b.hp !== undefined ? b.hp : buildMaxHp(b.ty)));
+      pieceHp.set(b.id, (b.hp !== undefined ? b.hp : buildMaxHpTier(b.ty, b.tier)));
     }
 
     // звук: свои — сразу; чужие — с затуханием по дистанции
@@ -1256,6 +1910,20 @@ window.BrixBuilding = (function () {
       saveLocal();
       return;
     }
+    /* ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК: снос — группа из сцены, реестры чистятся,
+       bagList отдаёт только живые → карта смерти обновляется мгновенно.
+       ✅ ФИКС заодно: ВЕРСТАК здесь не обрабатывался — сломанный на
+       сервере верстак навсегда оставался висеть в мире у клиента */
+    if (rec.ty === 'sb' || rec.ty === 'wb') {
+      var sen = rec.ty === 'sb' ? sbRecs.get(rec.id) : benchRecs.get(rec.id);
+      if (sen && _scene) _scene.remove(sen.group);
+      if (rec.ty === 'sb') sbRecs.delete(rec.id); else benchRecs.delete(rec.id);
+      var sgi = hitGroups.indexOf(sen && sen.group);
+      if (sgi >= 0) hitGroups.splice(sgi, 1);
+      pieceById.delete(rec.id); pieceHp.delete(rec.id);
+      saveLocal();
+      return;
+    }
     var cellKey = key(rec.gx, rec.gz);
     if (EDGE_TY[rec.ty]) {
       var canon = canonicalEdge(rec.gx, rec.gz, rec.e);
@@ -1297,6 +1965,8 @@ window.BrixBuilding = (function () {
     furnaceRecs.forEach(function (en) { out.push(en.rec); });
     /* ✅ v0.9.8: верстаки — тоже */
     benchRecs.forEach(function (en) { out.push(en.rec); });
+    /* ✅ v0.10.0: спальные мешки — тоже (переживают перезаход) */
+    sbRecs.forEach(function (en) { out.push(en.rec); });
     return out;
   }
 
@@ -1308,7 +1978,10 @@ window.BrixBuilding = (function () {
      ============================================================ */
   function pieceWorldPos(rec) {
     var half = CELL / 2;
-    if (rec.ty === 'ch' || rec.ty === 'fu') return new THREE.Vector3(rec.x, rec.y || 0, rec.z);
+    /* ✅ v0.10.0: + верстак и спальный мешок (свободные координаты) */
+    if (rec.ty === 'ch' || rec.ty === 'fu' || rec.ty === 'wb' || rec.ty === 'sb') {
+      return new THREE.Vector3(rec.x, rec.y || 0, rec.z);
+    }
     if (rec.e !== undefined) {
       var c = { x: rec.gx * CELL + (rec.e === 1 ? half : rec.e === 3 ? -half : 0),
         z: rec.gz * CELL + (rec.e === 2 ? half : rec.e === 0 ? -half : 0) };
@@ -1339,7 +2012,10 @@ window.BrixBuilding = (function () {
   /* ✅ v0.4.44: печки — реестр как у сундука (свободная постройка,
      состояние cont/on живёт на сервере и приходит в 'fust') */
   var furnaceRecs = new Map();
-  var CHEST_OPEN_ANGLE = 1.85;   // ~106° — крышка откидывается назад
+  /* ✅ v0.9.4: крышка открывается ВВЕРХ (стоя, ~72°), а не откидывается
+     назад на 106°, как было — прос игрока «крышка вверх, а не назад».
+     Отрицательный угол: ось X крутит крышку от корпуса ВВЕРХ */
+  var CHEST_OPEN_ANGLE = -1.25;
 
   function placeChest(en) {
     en.group.position.set(en.rec.x, en.rec.y, en.rec.z);
@@ -1426,24 +2102,35 @@ window.BrixBuilding = (function () {
       ex.group.rotation.y = ex.rec.rot || 0;
       return ex.rec;
     }
-    var built = buildFurnaceGroup(b);
-    var en = { rec: b, group: built.group, fire: built.fire, body: built.body };
+    /* запись регистрируем СРАЗУ (модель соберётся асинхронно — эхо/снос
+       должны найти запись, пока buildFurnaceGroup ещё работает) */
+    var en = { rec: b, group: null, fire: null, body: null, hole: null };
     furnaceRecs.set(b.id, en);
-    _scene.add(built.group);
-    built.group.position.set(b.x, b.y || 0, b.z);
-    built.group.rotation.y = b.rot || 0;
-    built.group.traverse(function (o) {
-      if (o.isMesh && !o.userData.bid) o.userData.bid = b.id;
+    buildFurnaceGroup(b, function (built) {
+      if (furnaceRecs.get(b.id) !== en) {
+        /* запись снесли, пока собиралась модель — группу не показываем */
+        if (_scene) _scene.remove(built.group);
+        return;
+      }
+      en.group = built.group; en.fire = built.fire;
+      en.body = built.body; en.hole = built.hole;
+      _scene.add(built.group);
+      built.group.position.set(b.x, b.y || 0, b.z);
+      built.group.rotation.y = b.rot || 0;
+      built.group.traverse(function (o) {
+        if (o.isMesh && !o.userData.bid) o.userData.bid = b.id;
+      });
+      hitGroups.push(built.group);
+      pieceById.set(b.id, en);
+      if (pieceHp.get(b.id) === undefined) {
+        pieceHp.set(b.id, (b.hp !== undefined ? b.hp : buildMaxHp('fu')));
+      }
+      if (!opts.silent && !b._silentReid && window.BrixSfx) {
+        BrixSfx.play('build' + (1 + Math.floor(Math.random() * 3)),
+          { volume: 0.55, jitter: 0.03 });
+      }
+      saveLocal();
     });
-    hitGroups.push(built.group);
-    pieceById.set(b.id, en);
-    if (pieceHp.get(b.id) === undefined) {
-      pieceHp.set(b.id, (b.hp !== undefined ? b.hp : buildMaxHp('fu')));
-    }
-    if (!opts.silent && !b._silentReid && window.BrixSfx) {
-      BrixSfx.play('build' + (1 + Math.floor(Math.random() * 3)),
-        { volume: 0.55, jitter: 0.03 });
-    }
     return b;
   }
   /* живое состояние печки (для меню): rec {cont, on, ...} */
@@ -1461,67 +2148,184 @@ window.BrixBuilding = (function () {
      world-objs.json), состояние изучений — на сервере по BRIX-ID
      ============================================================ */
   var benchRecs = new Map();
-  /* ✅ v0.9.8: URL модели С ПРОБИВКОЙ КЭША (BrixAsset добавляет ?v=V) —
-     иначе после обновления браузер отдает СТАРЫЙ файл из кэша */
-  var WB_GLB_URL = window.BrixAsset
-    ? window.BrixAsset('assets/models/workbench.glb')
-    : 'assets/models/workbench.glb';
-  var wbTemplate = null;      // THREE.Group — шаблон модели (загрузится один раз)
-  var wbTemplateCbs = [];     // ожидающие обратные вызовы
-  var wbTemplateStarted = false;
+  /* ============================================================
+     ✅ v0.9.3 МОДЕЛЬ ВЕРСТАКА — ПРОЦЕДУРНАЯ (одна на призрак и постановку)
+     Было: поставленный верстак грузил assets/models/workbench.glb
+     (7 МБ, старый «промышленный станок» с битыми bufferView — сильно
+     отличался от призрака-силуэта, кэшировался, иногда ставился
+     болванкой до загрузки). Теперь шаблон строится кодом мгновенно:
+     деревянный столярный верстак (столешница, полка, косынки, тиски,
+     инструменты) — призрак и поставленный верстак ВЫГЛЯДЯТ ОДИНАКОВО,
+     без загрузки файлов и кэш-проблем.
+     ============================================================ */
+  var wbTemplate = null;      // THREE.Group — шаблон (строится один раз, далее clone())
 
-  /** загрузить шаблон модели верстака (один раз; далее — clone()) */
-  function wbTemplateGet(cb) {
-    if (wbTemplate) { cb(wbTemplate); return; }
-    wbTemplateCbs.push(cb);
-    if (wbTemplateStarted) return;
-    wbTemplateStarted = true;
-    if (!window.BrixGLB) { cb(null); return; }
-    BrixGLB.load(WB_GLB_URL, function (group, size) {
-      if (group) {
-        /* нормализация на всякий случай: наша конвертация уже ставит
-           низ в y=0 и ширину ~2.2 м — но модель может прийти с офсетом */
-        try {
-          var box = new THREE.Box3().setFromObject(group);
-          var w = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) || 2.2;
-          var s = 2.2 / w;
-          if (Math.abs(s - 1) > 0.12) group.scale.setScalar(s);
-          var box2 = new THREE.Box3().setFromObject(group);
-          group.position.y -= box2.min.y;
-          group.position.x -= (box2.min.x + box2.max.x) / 2;
-          group.position.z -= (box2.min.z + box2.max.z) / 2;
-        } catch (e) { /* нет геометрии — как есть */ }
-        wbTemplate = group;
-      }
-      wbTemplateCbs.forEach(function (c) { c(wbTemplate); });
-      wbTemplateCbs = [];
-    }, function () {   // ошибка загрузки — верстак-«болванка» из боксов
-      wbTemplate = null;
-      wbTemplateCbs.forEach(function (c) { c(null); });
-      wbTemplateCbs = [];
-    });
+  /** деревянная текстура на canvas (доски с волокнами и сучками) */
+  function wbWoodTexture(baseHex, grainHex, plankW) {
+    var cv = document.createElement('canvas');
+    cv.width = 256; cv.height = 256;
+    var cx = cv.getContext('2d');
+    cx.fillStyle = baseHex;
+    cx.fillRect(0, 0, 256, 256);
+    var grain = 380;
+    while (grain-- > 0) {
+      cx.strokeStyle = grainHex;
+      cx.globalAlpha = 0.05 + Math.random() * 0.14;
+      cx.lineWidth = 0.6 + Math.random() * 1.6;
+      var y = Math.random() * 256;
+      cx.beginPath();
+      cx.moveTo(0, y);
+      cx.bezierCurveTo(85, y + (Math.random() * 6 - 3),
+        170, y + (Math.random() * 6 - 3), 256, y + (Math.random() * 5 - 2.5));
+      cx.stroke();
+    }
+    cx.globalAlpha = 1;
+    /* поперечные стыки досок */
+    cx.strokeStyle = 'rgba(30,20,12,0.55)';
+    cx.lineWidth = 2;
+    for (var px = plankW; px < 256; px += plankW) {
+      cx.beginPath(); cx.moveTo(px, 0); cx.lineTo(px, 256); cx.stroke();
+    }
+    /* сучки */
+    for (var k = 0; k < 5; k++) {
+      var kx = 12 + Math.random() * 232, ky = 12 + Math.random() * 232;
+      var kr = 2 + Math.random() * 3.5;
+      cx.fillStyle = 'rgba(48,32,18,0.8)';
+      cx.beginPath(); cx.ellipse(kx, ky, kr * 1.6, kr, 0, 0, Math.PI * 2); cx.fill();
+    }
+    var tex = new THREE.CanvasTexture(cv);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    return tex;
   }
 
-  /** запасная модель из боксов (если GLB не загрузился) */
-  function wbFallbackGroup() {
+  /** металлическая текстура (потёртая краска/црапины) */
+  function wbMetalTexture(baseHex) {
+    var cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 128;
+    var cx = cv.getContext('2d');
+    cx.fillStyle = baseHex;
+    cx.fillRect(0, 0, 128, 128);
+    for (var i = 0; i < 260; i++) {
+      cx.strokeStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.16)';
+      cx.lineWidth = 0.7 + Math.random();
+      cx.beginPath();
+      var x = Math.random() * 128, y = Math.random() * 128;
+      cx.moveTo(x, y);
+      cx.lineTo(x + (Math.random() * 22 - 11), y + (Math.random() * 3 - 1.5));
+      cx.stroke();
+    }
+    var tex = new THREE.CanvasTexture(cv);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  /** собрать шаблон верстака (столярный стол, как силуэт у призрака) */
+  function wbBuildTemplate() {
     var g = new THREE.Group();
-    var wood = new THREE.MeshLambertMaterial({ color: 0x7a5b3a });
-    var dark = new THREE.MeshLambertMaterial({ color: 0x3d3d42 });
-    var top = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.85), wood);
-    top.position.y = 0.92; g.add(top);
-    [[-0.9, -0.32], [0.9, -0.32], [-0.9, 0.32], [0.9, 0.32]].forEach(function (o) {
-      var leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.86, 0.14), dark);
-      leg.position.set(o[0], 0.43, o[1]); g.add(leg);
+    var texWood = wbWoodTexture('#8a6642', '#5e4028', 64);
+    var texWood2 = wbWoodTexture('#9a7850', '#6b4c30', 42);
+    var texMetal = wbMetalTexture('#4c5259');
+    var wood  = new THREE.MeshLambertMaterial({ map: texWood });
+    var wood2 = new THREE.MeshLambertMaterial({ map: texWood2 });
+    var metal = new THREE.MeshLambertMaterial({ map: texMetal });
+    var iron  = new THREE.MeshLambertMaterial({ color: 0x33383d });
+
+    /* столешница из досок (5 досок вдоль X) */
+    var plankY = 0.94;
+    for (var pi = 0; pi < 5; pi++) {
+      var plank = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.09, 0.166), wood);
+      plank.position.set(0, plankY, -0.34 + pi * 0.17);
+      g.add(plank);
+    }
+    /* торцевые обвязки столешницы */
+    [[-0.97, 0.045, 0.045, 0.88], [0.97, 0.045, 0.045, 0.88]].forEach(function (o) {
+      var edge = new THREE.Mesh(new THREE.BoxGeometry(o[2], 0.115, o[3]), wood2);
+      edge.position.set(o[0], plankY, 0);
+      g.add(edge);
     });
-    var vice = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.34, 0.22), dark);
-    vice.position.set(0.62, 1.15, 0); g.add(vice);
+
+    /* царги (рама под столешницей) */
+    var apron = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.14, 0.06), wood2);
+    apron.position.set(0, 0.80, 0.36); g.add(apron);
+    var apron2 = apron.clone(); apron2.position.z = -0.36; g.add(apron2);
+    var apron3 = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.66), wood2);
+    apron3.position.set(-0.93, 0.80, 0); g.add(apron3);
+    var apron4 = apron3.clone(); apron4.position.x = 0.93; g.add(apron4);
+
+    /* 4 ножки */
+    [[-0.88, -0.30], [0.88, -0.30], [-0.88, 0.30], [0.88, 0.30]].forEach(function (o) {
+      var leg = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.90, 0.15), wood);
+      leg.position.set(o[0], 0.44, o[1]);
+      g.add(leg);
+      /* башмак ножки (железо) */
+      var shoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.06, 0.17), iron);
+      shoe.position.set(o[0], 0.03, o[1]);
+      g.add(shoe);
+    });
+
+    /* косынки (диагональные упоры) */
+    [[-0.88, 0.30, 1], [0.88, 0.30, 1], [-0.88, -0.30, -1], [0.88, -0.30, -1]].forEach(function (o) {
+      var brace = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.52, 0.07), wood2);
+      brace.position.set(o[0], 0.62, o[1] * 0.82);
+      brace.rotation.x = o[2] * 0.72;
+      g.add(brace);
+    });
+
+    /* нижняя полка с ящиком */
+    var shelf = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.05, 0.52), wood2);
+    shelf.position.set(0, 0.26, 0); g.add(shelf);
+    var box1 = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.16, 0.22), wood);
+    box1.position.set(-0.45, 0.37, 0.02); g.add(box1);
+    var box2 = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.13, 0.18), wood);
+    box2.position.set(0.10, 0.355, -0.05); g.add(box2);
+
+    /* ТИСКИ справа на столешнице */
+    var viceBase = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.06, 0.16), metal);
+    viceBase.position.set(0.70, 1.015, 0.18); g.add(viceBase);
+    var viceBody = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.12), metal);
+    viceBody.position.set(0.72, 1.10, 0.18); g.add(viceBody);
+    var viceJaw = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.10, 0.14), metal);
+    viceJaw.position.set(0.62, 1.095, 0.18); g.add(viceJaw);
+    var viceScrew = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.20, 10), iron);
+    viceScrew.rotation.z = Math.PI / 2;
+    viceScrew.position.set(0.86, 1.10, 0.18); g.add(viceScrew);
+    var viceBar = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.10, 8), iron);
+    viceBar.rotation.x = Math.PI / 2;
+    viceBar.position.set(0.98, 1.10, 0.18); g.add(viceBar);
+
+    /* инструменты на столешнице: молоток + гаечный ключ + керосинка */
+    var hammerHead = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.07, 0.07), iron);
+    hammerHead.position.set(-0.55, 1.045, 0.22); g.add(hammerHead);
+    var hammerHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, 0.22, 8), wood2);
+    hammerHandle.rotation.z = Math.PI / 2;
+    hammerHandle.position.set(-0.46, 1.03, 0.24); g.add(hammerHandle);
+    var wrench = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.02, 0.05), metal);
+    wrench.rotation.y = 0.5;
+    wrench.position.set(-0.12, 1.0, 0.28); g.add(wrench);
+    var canBody = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.12, 12), metal);
+    canBody.position.set(0.30, 1.045, -0.26); g.add(canBody);
+    var canSpout = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.02, 0.03), metal);
+    canSpout.position.set(0.38, 1.08, -0.26); g.add(canSpout);
+
+    /* настольная лампа-«работа идёт»: тлеющий уголёк в жестянке */
+    var ember = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.03, 0.07),
+      new THREE.MeshLambertMaterial({ color: 0x8a3d1a }));
+    ember.position.set(0.30, 1.115, -0.26); g.add(ember);
+
+    g.userData.m = g.children[0];   // главный меш (для справки)
     return g;
   }
 
-  /** собрать группу верстака из шаблона (clone — текстуры общие) */
+  /** получить шаблон верстака (мгновенно; cb совместим со старым кодом) */
+  function wbTemplateGet(cb) {
+    if (!wbTemplate) wbTemplate = wbBuildTemplate();
+    cb(wbTemplate);
+  }
+
+  /** собрать группу верстака из шаблона (clone — материалы общие) */
   function buildWorkbenchGroup(b, cb) {
     wbTemplateGet(function (tpl) {
-      var g = tpl ? tpl.clone() : wbFallbackGroup();
+      var g = tpl.clone();
       g.position.set(b.x, b.y || 0, b.z);
       g.rotation.y = b.rot || 0;
       cb(g);
@@ -1616,6 +2420,199 @@ window.BrixBuilding = (function () {
     });
     return found;
   }
+  /* ============================================================
+     ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК — точка возрождения (как в Rust).
+     Модель игрока Sleeping Bag_skinned.glb → assets/models/sleeping_bag.glb
+     (2.65×0.43×1.02, лежит вдоль X; нормализуем к ~1.05 м). Ставится:
+     земля / палуба фундамента / потолок 1–2 этажа — и даже на ПОТОЛОК
+     ИЗНУТРИ (m=1, «инверсия гравитации»: нормаль поверхности вниз,
+     мешок висит на перекрытии). Ориентация — кватернионом по нормали
+     поверхности, поэтому мешок ПРИЛЕГАЕТ к склону у всех одинаково.
+     Синхронизация как у сундуков: sbplace → bnew всем + world-objs.json;
+     сломан (bhit → brem) — bagList отдаёт только живые, с карты
+     смерти значок исчезает мгновенно. Возрождение — gameworld (клик
+     по карте смерти рядом со значком мешка)
+     ============================================================ */
+  var sbRecs = new Map();          // id -> { rec, group }
+  var sbTemplate = null;           // THREE.Group из GLB (загружается один раз)
+  var sbTemplateCbs = [];          // очередь ожидающих загрузку
+  var SB_LEN = 1.05;               // длина мешка в мире (м)
+
+  /** шаблон мешка из GLB (fallback — процедурный «кокон» из ткани) */
+  function sbTemplateGet(cb) {
+    if (sbTemplate) { cb(sbTemplate); return; }
+    sbTemplateCbs.push(cb);
+    if (sbTemplateCbs.length > 1) return;            // загрузка уже идёт
+    var done = function (tpl) {
+      sbTemplate = tpl;
+      /* превью меню могло отрисоваться по fallback — сбрасываем кэш,
+         чтобы после загрузки GLB мешок перерисовался моделью */
+      try { if (prevCache && prevCache.sb) delete prevCache.sb; } catch (eP) {}
+      var cbs = sbTemplateCbs; sbTemplateCbs = [];
+      cbs.forEach(function (c) { c(tpl); });
+    };
+    if (!window.BrixGLB) { done(sbFallbackTemplate()); return; }
+    BrixGLB.load('assets/models/sleeping_bag.glb', function (g, size) {
+      /* нормализация: длина по X → SB_LEN, база (min y) в 0 */
+      var sc = SB_LEN / Math.max(size.x, 0.01);
+      g.scale.setScalar(sc);
+      try {
+        var box = new THREE.Box3().setFromObject(g);
+        g.position.y -= box.min.y;                   // низ мешка → 0
+        var box2 = new THREE.Box3().setFromObject(g);
+        g.userData.h = box2.max.y - box2.min.y;
+        g.userData.w = box2.max.z - box2.min.z;
+      } catch (eB) { g.userData.h = 0.43 * sc; g.userData.w = 1.0 * sc; }
+      done(g);
+    }, function () { done(sbFallbackTemplate()); });
+  }
+
+  /** запасной вид, если GLB не загрузился (нет файла/сервера): матрас */
+  function sbFallbackTemplate() {
+    var g = new THREE.Group();
+    var cloth = new THREE.MeshStandardMaterial({ color: 0x8a5a3a, roughness: 0.9 });
+    var dark = new THREE.MeshStandardMaterial({ color: 0x5e3d28, roughness: 0.9 });
+    var body = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.18, 0.42), cloth);
+    body.position.y = 0.09; g.add(body);
+    var pillow = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.2, 0.38), dark);
+    pillow.position.set(-0.34, 0.1, 0); g.add(pillow);
+    return g;
+  }
+
+  /* ✅ v0.10.0a РЕБАЗА КЛОНА ШАБЛОНА: у GLB-шаблона внутри СВОЁ смещение
+     (корень поднят при нормализации на высоту мешка), и если позицию
+     группы просто перезаписать точкой установки, мешок уезжает на
+     ~0.4 м ПОД точку — «модель в мире не появляется». Теперь клон
+     центрируется по XZ и ставится НИЗОМ в собственный (0,0,0), а
+     позицию/поворот несёт внешняя (pivot) группа */
+  function sbRebaseClone(tpl) {
+    var g = tpl.clone(true);
+    try {
+      var box0 = new THREE.Box3().setFromObject(g);
+      var c0 = box0.getCenter(new THREE.Vector3());
+      if (isFinite(box0.min.y) && isFinite(c0.x)) {
+        g.position.set(g.position.x - c0.x, g.position.y - box0.min.y,
+          g.position.z - c0.z);
+      }
+    } catch (eR) {}
+    return g;
+  }
+
+  /** собрать группу мешка: ориентация по НОРМАЛИ поверхности.
+      n = [nx, ny, nz] — «вверх» мешка; m=1 — на потолке (нормаль вниз).
+      ✅ v0.10.0a: возвращает PIVOT-группу (позиция+поворот на ней),
+      внутри — ребейзнутый клон шаблона (низ мешка в 0 pivot'а) */
+  function buildSleepbagGroup(b, cb) {
+    sbTemplateGet(function (tpl) {
+      var g = sbRebaseClone(tpl);
+      var pivot = new THREE.Group();
+      pivot.position.set(b.x, b.y || 0, b.z);
+      /* ОРИЕНТАЦИЯ (детерминированная, одинаковая у всех клиентов):
+         «вверх» мешка = нормаль поверхности n; длина (ось X модели)
+         = горизонтальное направление взгляда при установке (rot),
+         спроецированное в плоскость поверхности. Так мешок ПРИЛЕГАЕТ
+         к склону и висит на потолке у всех игроков одинаково */
+      var up = new THREE.Vector3(
+        (b.n && b.n[0]) || 0, (b.n && b.n[1]) || 1, (b.n && b.n[2]) || 0);
+      if (up.lengthSq() < 0.001) up.set(0, 1, 0);
+      up.normalize();
+      var along = new THREE.Vector3(
+        Math.cos(b.rot || 0), 0, Math.sin(b.rot || 0));
+      along.addScaledVector(up, -along.dot(up));   // в плоскость поверхности
+      if (along.lengthSq() < 0.0001) along.set(1, 0, 0);
+      along.normalize();
+      var zAxis = new THREE.Vector3().crossVectors(along, up).normalize();
+      var yAxis = new THREE.Vector3().crossVectors(zAxis, along).normalize();
+      pivot.quaternion.setFromRotationMatrix(
+        new THREE.Matrix4().makeBasis(along, yAxis, zAxis));
+      pivot.add(g);
+      cb(pivot);
+    });
+  }
+
+  /** поставить/обновить спальный мешок (свободная постройка) */
+  function applySleepbag(b, opts) {
+    opts = opts || {};
+    if (!_scene) return null;
+    /* ✅ v0.10.0a АВТО-РЕМОНТ «ЗАКОПАННЫХ» МЕШКОВ: у v0.10.0 был баг —
+       клон шаблона терял внутренний подъём, и мешок уходил на ~0.4 м
+       под точку установки (невидим, не ломается, но занимает место и
+       висит на карте смерти). Мешки, оказавшиеся ПОД рельефом (легально
+       быть там не может), поднимаем на поверхность при загрузке */
+    if (!b.m && window.BrixTerrain && BrixTerrain.meshHeightAt) {
+      try {
+        var hT = BrixTerrain.meshHeightAt(b.x, b.z);
+        if (isFinite(hT) && b.y !== undefined && b.y < hT - 0.35) b.y = hT;
+      } catch (eT) {}
+    }
+    var dup = null;
+    sbRecs.forEach(function (en) {
+      if (String(en.rec.id).charAt(0) !== 'L') return;
+      var dx = en.rec.x - b.x, dz = en.rec.z - b.z;
+      if (dx * dx + dz * dz < 0.02) dup = en;
+    });
+    if (dup) {
+      _scene.remove(dup.group);
+      sbRecs.delete(dup.rec.id);
+      b._silentReid = true;
+    }
+    var ex = sbRecs.get(b.id);
+    if (ex) {
+      /* эхо/снимок: обновляем живую запись */
+      ex.rec.x = b.x; ex.rec.z = b.z; ex.rec.y = b.y;
+      if (b.rot !== undefined) ex.rec.rot = b.rot;
+      if (b.n !== undefined) ex.rec.n = b.n;
+      if (b.m !== undefined) ex.rec.m = b.m;
+      if (b.by !== undefined) ex.rec.by = b.by;
+      if (b.own !== undefined) ex.rec.own = b.own;
+      if (ex.group) {
+        buildSleepbagGroup(ex.rec, function (g) {
+          if (_scene && ex.group) {
+            _scene.remove(ex.group);
+            _scene.add(g);
+            ex.group = g;
+            g.traverse(function (o) {
+              if (o.isMesh && !o.userData.bid) o.userData.bid = b.id;
+            });
+          }
+        });
+      }
+      return ex.rec;
+    }
+    var en = { rec: b, group: null };
+    sbRecs.set(b.id, en);
+    buildSleepbagGroup(b, function (g) {
+      en.group = g;
+      if (!sbRecs.get(b.id)) return;   // запись снесли, пока грузилась модель
+      _scene.add(g);
+      g.traverse(function (o) {
+        if (o.isMesh && !o.userData.bid) o.userData.bid = b.id;
+      });
+      hitGroups.push(g);
+      pieceById.set(b.id, en);
+      if (pieceHp.get(b.id) === undefined) {
+        pieceHp.set(b.id, (b.hp !== undefined ? b.hp : buildMaxHp('sb')));
+      }
+      if (!opts.silent && !b._silentReid && window.BrixSfx) {
+        BrixSfx.play('build' + (1 + Math.floor(Math.random() * 3)),
+          { volume: 0.55, jitter: 0.03 });
+      }
+      saveLocal();
+    });
+    return b;
+  }
+
+  /** ✅ v0.10.0: живые спальные мешки для КАРТЫ СМЕРТИ (иконки +
+      возрождение по клику). Сломанный мешок уходит из реестра (removeRecord)
+      — значок исчезает с карты мгновенно, возродиться нельзя */
+  function bagList() {
+    var out = [];
+    sbRecs.forEach(function (en) {
+      out.push({ x: en.rec.x, y: en.rec.y || 0, z: en.rec.z });
+    });
+    return out;
+  }
+
   /* сервер/вкладки прислали состояние — обновляем запись и подсветку */
   function setFurnaceState(id, cont, on) {
     var en = furnaceRecs.get(id);
@@ -1885,6 +2882,9 @@ window.BrixBuilding = (function () {
     clearTimeout(p.timer);
     delete pendingPlace[msg.tid];
     removeRecord(p.rec);
+    /* ✅ v0.9.6: сервер отказал — возвращаем списанную стоимость установки
+       (соломенная деталь/сундук/печка/верстак/дверь) */
+    refundCost(p.cost);
     // ✅ v0.4.10: если новая деталь ЗАМЕНИЛА старую (стена→окно и т.п.) —
     // при отказе сервера возвращаем старую на место
     if (p.old) applyRecord(p.old, { silent: true });
@@ -1950,13 +2950,23 @@ window.BrixBuilding = (function () {
   function retryPlace(plan) {
     if (window.BrixGame.state.phase !== 'playing') return;
     var tid = 'T' + Math.random().toString(36).slice(2, 9);
-    var rec = { id: 'L' + (++localSeq), ty: plan.ty, gx: plan.gx, gz: plan.gz,
+    var rec = { id: 'L' + (++localSeq), ty: plan.ty,
+      /* ✅ v0.9.5: сеточные детали сразу СОЛОМА (tier 0, хп 100) — вид и
+         ХП-бар верные СРАЗУ, до эха сервера (было «дерево 100/350») */
+      tier: UPG_PIECES[plan.ty] ? 0 : undefined,
+      hp: UPG_PIECES[plan.ty] ? TIER_HP[0] : undefined,
+      gx: plan.gx, gz: plan.gz,
       top: plan.top, by: myName, at: Date.now(), _ep: serverEp };   // ✅ v0.4.13
     if (plan.e !== undefined) rec.e = plan.e;
     if (plan.lv === 1) rec.lv = 1;
+    /* ✅ v0.9.6: повтор после badopt — снова списываем стоимость (первая
+       попытка была возвращена в onBdeny). silent: если за эти 0.4 с
+       ресурсы куда-то делись — ставим бесплатно, чинить «старые
+       фундаменты» важнее копеек */
+    var paid = payCost(installCost(plan.ty), true);
     applyRecord(rec);
     pendingPlace[tid] = { rec: rec, old: rec._replacedOld || null,
-      plan: plan, retried: true };
+      plan: plan, retried: true, cost: paid ? installCost(plan.ty) : null };
     BrixNet.sendBplace(plan.ty, plan.gx, plan.gz, plan.e, plan.top, tid,
       plan.px, plan.pz, plan.lv);
     placeFallbackTimer(tid);
@@ -2069,22 +3079,49 @@ window.BrixBuilding = (function () {
       }
       g.userData.m = gl;
     } else if (kind === 'fu') {
-      // ✅ v0.4.44 призрак печки: тот же ОДИН МЕШ-купол (материал призрака)
-      var fmg = new THREE.Mesh(furnaceGeo(), null);
-      fmg.position.y = 0.02;
-      g.add(fmg);
-      g.userData.m = fmg;
+      // ✅ v0.9.4 призрак печки: клон ШАБЛОНА новой детализированной
+      // модели (как у верстака) — призрак и поставленная печка совпадают.
+      // Цвет (зелёный/красный) красит setGhostColor по всем мешам
+      furnTemplateGet(function (tpl) {
+        var fGhost = tpl.clone(true);
+        fGhost.position.y = 0.02;
+        g.add(fGhost);
+        g.userData.m = fGhost.children[0] || null;
+      });
     } else if (kind === 'wb') {
-      // ✅ v0.9.8 призрак верстака: силуэт стола (боксы) — простая
-      // читаемая зона установки. Модель грузится асинхронно, призрак
-      // из боксов не ждёт её и всегда виден сразу
-      var wbTop = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.85), null);
-      wbTop.position.y = 0.92; g.add(wbTop);
-      var wbLeg = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.86, 0.7), null);
-      wbLeg.position.y = 0.43; g.add(wbLeg);
-      var wbVice = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.34, 0.22), null);
-      wbVice.position.set(0.62, 1.15, 0); g.add(wbVice);
-      g.userData.m = wbTop;
+      // ✅ v0.9.3 призрак верстака: СРАЗУ строится из того же шаблона,
+      // что и поставленный верстак (процедурная модель строится
+      // мгновенно) — призрак и модель больше не различаются вовсе.
+      // Цвет (зелёный/красный) призраку красит setGhostColor.
+      var wbGhost = null;
+      try {
+        wbTemplateGet(function (tpl) { wbGhost = tpl.clone(true); });
+        if (wbGhost) {
+          wbGhost.position.y = 0;
+          g.add(wbGhost);
+          g.userData.m = wbGhost.children[0] || null;
+        }
+      } catch (eWb) { wbGhost = null; }
+    } else if (kind === 'sb') {
+      /* ✅ v0.10.0 призрак мешка: клон того же GLB-шаблона; ориентация
+         по нормали применяется в tryPlace/applyRecord, призрак ждёт
+         загрузку шаблона (сразу — fallback «матрас»).
+         ✅ v0.10.0a: GLB грузится АСИНХРОННО — раньше результат загрузки
+         присваивался локальной переменной и ТЕРЯЛСЯ: призрак навсегда
+         оставался тонким fallback-«матрасом» (выглядел крошечной точкой).
+         Теперь после загрузки модель подменяется, если мешок ещё выбран */
+      var sbGhost = sbFallbackTemplate();
+      g.add(sbGhost);
+      g.userData.m = sbGhost.children[0] || null;
+      sbTemplateGet(function (tpl) {
+        var g2 = sbRebaseClone(tpl);
+        if (ghost.group === g && sbGhost.parent === g) {
+          g.remove(sbGhost);
+          g.add(g2);
+          g.userData.m = g2.children[0] || null;
+          setGhostColor(ghost.valid);   // перекрасить новую модель
+        }
+      });
     } else {
       var c = new THREE.Mesh(_geo.ceil, null); c.position.y = CEIL_T / 2; g.add(c); g.userData.m = c;
     }
@@ -2250,6 +3287,60 @@ window.BrixBuilding = (function () {
     if (cell.ld) return { valid: false, why: 'busy', gx: gx, gz: gz };
     if (cell.c) return { valid: false, why: 'ceil', gx: gx, gz: gz };
     return { valid: true, ty: 'ld', gx: gx, gz: gz, top: cell.f.rec.top };
+  }
+
+  /* ============================================================
+     ✅ v0.10.0 ПЛАН СПАЛЬНОГО МЕШКА: луч упёрся в ПОВЕРХНОСТЬ —
+     землю/рельеф, палубу фундамента или потолок (сверху или ИЗНУТРИ —
+     «инверсия гравитации», мешок висит на перекрытии). К отвесным
+     стенам не ставится. Нормаль поверхности уезжает в rec.n — по ней
+     ВСЕ клиенты строят одинаковую ориентацию
+     ============================================================ */
+  function planSleepbag(P, hit) {
+    if (!hit || !hit.face || !hit.object) return null;
+    var wn = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    if (!wn || !isFinite(wn.x)) return null;
+    var ceilMode = wn.y < -0.55;                       // потолок изнутри
+    if (!ceilMode && wn.y < 0.55) return null;         // отвесная стена — мимо
+    var x = P.x, z = P.z, y = P.y;
+    /* палуба/потолок: магнит к опорной высоте клетки (как у сундука) */
+    if (!ceilMode && hit.object.userData && hit.object.userData.bcell) {
+      var fcell = cellRecs.get(hit.object.userData.bcell);
+      if (fcell && fcell.f) {
+        var cands = [];
+        if (fcell.f) cands.push(fcell.f.rec.top);
+        if (fcell.c) cands.push(fcell.c.rec.top + CEIL_T);
+        if (fcell.c1) cands.push(fcell.c1.rec.top + CEIL_T);
+        var bestY = null;
+        for (var ci = 0; ci < cands.length; ci++) {
+          if (cands[ci] <= P.y + 0.45 && (bestY === null || cands[ci] > bestY)) bestY = cands[ci];
+        }
+        if (bestY !== null) y = bestY;
+      }
+    }
+    var valid = true;
+    var planZone = false;
+    if (inNoBuildZone(x, z)) { valid = false; planZone = true; zoneHint(); }
+    if (!ceilMode && y < WATER_LEVEL + 0.1) valid = false;   // не в воде
+    /* потолок не ниже 1.9 м над полом — иначе мешком перекроет комнату */
+    sbRecs.forEach(function (en) {
+      var dx = en.rec.x - x, dz = en.rec.z - z;
+      if (dx * dx + dz * dz < 1.44) valid = false;    // рядом другой мешок
+    });
+    /* yaw — горизонтальное направление взгляда (длина мешка вдоль него) */
+    var rot = 0;
+    if (_camera) {
+      var fwd = new THREE.Vector3();
+      _camera.getWorldDirection(fwd);
+      var fl = Math.sqrt(fwd.x * fwd.x + fwd.z * fwd.z);
+      if (fl > 0.0001) rot = Math.atan2(fwd.z / fl, fwd.x / fl);
+    }
+    var plan = { ty: 'sb', x: x, z: z, y: y, rot: rot,
+      n: [Math.round(wn.x * 100) / 100, Math.round(wn.y * 100) / 100,
+          Math.round(wn.z * 100) / 100],
+      m: ceilMode ? 1 : 0, valid: valid };
+    if (planZone) plan.why = 'zone';
+    return plan;
   }
 
   /** центр края (мировые координаты середины стены) — для поиска проёма */
@@ -2550,7 +3641,7 @@ window.BrixBuilding = (function () {
 
   function updateGhost() {
     if (!ghost.group) return;
-    var active = holdingPlan() && !menu.open && !isUiBlocked() &&
+    var active = holdingPlan() && !menu.open && !upg.open && !isUiBlocked() &&
       window.BrixGame && BrixGame.state.phase === 'playing';
     if (!active) {
       ghost.group.visible = false;
@@ -2575,10 +3666,11 @@ window.BrixBuilding = (function () {
           planSky.px = _getPos ? _getPos().x : planSky.gx * CELL;
           planSky.pz = _getPos ? _getPos().z : planSky.gz * CELL;
           ghost.plan = planSky;
-          ghost.valid = true;
+          /* ✅ v0.9.6: потолок тоже стоит ресурсов — красный призрак без денег */
+          ghost.valid = canAfford('c');
           ghost.group.position.set(planSky.gx * CELL, planSky.top || 0, planSky.gz * CELL);
           ghost.group.rotation.y = 0;
-          setGhostColor(true);
+          setGhostColor(ghost.valid);
           ghost.group.visible = true;
           ghost.shown = true;
           return;
@@ -2598,6 +3690,7 @@ window.BrixBuilding = (function () {
     else if (current === 'ld') plan = planLadder(P, hits[0]);   // ✅ v0.4.44
     else if (current === 'fu') plan = planFurnace(P, hits[0]);  // ✅ v0.4.44
     else if (current === 'wb') plan = planWorkbench(P, hits[0]); // ✅ v0.9.8
+    else if (current === 'sb') plan = planSleepbag(P, hits[0]); // ✅ v0.10.0
     else plan = planOnEdge(P, hits[0], current);   // 'w' | 'wi' | 'dw'
     if (!plan) { ghost.group.visible = false; ghost.shown = false; return; }
     /* ✅ v0.4.12: точку прицела едет НА СЕРВЕР (px/pz) — сервер сам
@@ -2605,10 +3698,16 @@ window.BrixBuilding = (function () {
        любое расхождение координат клиент/сервер больше не ломает стройку */
     plan.px = P.x; plan.pz = P.z;
     ghost.plan = plan;
-    ghost.valid = !!plan.valid;
-    if (current === 'ch' || current === 'fu' || current === 'wb') {
-      // ✅ v0.4.22 сундук / ✅ v0.4.44 печка / ✅ v0.9.8 верстак:
-      // свободные координаты + поворот к игроку
+    /* ✅ v0.9.6: призрак КРАСНЫЙ, если на установку не хватает ресурсов
+       (фундамент 25 дер., стена 15, потолок 10, лестница 20, сундук 25,
+       печка 50 камня, дверь 15 дер.+5 фрагм., верстак 50 скрапа+100 дер.) */
+    ghost.valid = !!plan.valid && canAfford(current);
+    if (current === 'ch' || current === 'fu' || current === 'wb' ||
+        current === 'sb') {
+      // ✅ v0.4.22 сундук / ✅ v0.4.44 печка / ✅ v0.9.8 верстак /
+      // ✅ v0.10.0 спальный мешок: свободные координаты + поворот.
+      // (Точная ориентация по нормали — в buildSleepbagGroup; призрак
+      // показывает позицию и yaw, ставится уже «по поверхности»)
       ghost.group.position.set(plan.x, plan.y, plan.z);
       ghost.group.rotation.y = plan.rot || 0;
     } else if (current === 'ld') {
@@ -2624,7 +3723,7 @@ window.BrixBuilding = (function () {
       ghost.group.position.set(plan.gx * CELL, plan.top || 0, plan.gz * CELL);
       ghost.group.rotation.y = 0;
     }
-    setGhostColor(!!plan.valid);
+    setGhostColor(ghost.valid);
     ghost.group.visible = true;
     ghost.shown = true;
   }
@@ -2641,30 +3740,21 @@ window.BrixBuilding = (function () {
        канал сервера (chplace). Вкладки/соло — bnew + localStorage
        ============================================================ */
     if (plan.ty === 'ch') {
+      /* ✅ v0.9.6: сундук стоит 25 дерева — нет ресурсов: не ставим */
+      if (!payCost(INSTALL_COST.ch)) return;
       var chRec = { id: 'L' + (++localSeq), ty: 'ch', x: plan.x, z: plan.z,
         y: plan.y, rot: plan.rot, by: myName, at: Date.now(),
         _ep: serverEp, cont: {} };
       applyRecord(chRec);                    // у себя — СРАЗУ (оптимистично)
-      pendingPlace[tid] = { rec: chRec, old: null, plan: plan };
+      pendingPlace[tid] = { rec: chRec, old: null, plan: plan,
+        cost: INSTALL_COST.ch };
       if (window.BrixNet && BrixNet.mode === 'server') {
-        if (BrixNet.serverVer >= 50) {
-          BrixNet.sendChestPlace(plan.x, plan.z, plan.y, plan.rot, tid);
-          chestPlaceFallbackTimer(tid);
-          saveLocalTry();
-        } else {
-          /* старый server.js (до 0.4.22) сундуков не знает — не ставим */
-          pendingPlace[tid].timer = setTimeout(function () {
-            delete pendingPlace[tid];
-          }, 50);
-          removeRecord(chRec);
-          /* ✅ v0.4.23: точная причина — сервер v0.4.21 или старее работает
-             СЕЙЧАС (не перезапущен после замены server.js) */
-          var svCh = (window.BrixNet && BrixNet.serverSv) || 'старый';
-          if (window.BrixHud) BrixHud.toast(L(
-            'Сундук пока НЕ поставлен: сервер работает как v' + svCh +
-            ' — замени server.js и ОБЯЗАТЕЛЬНО перезапусти сервер (Ctrl+C, потом запусти заново; в шапке окна должно быть «BRIX server v0.4.23»)',
-            'Chest needs the updated server.js AND a server RESTART'), 9);
-        }
+        /* ✅ v0.9.4: СТРАХОВОЧНЫЙ ТОСТ «сервер старый…» УБРАН (просьба
+           игрока) — при установке сундука больше НИКАКИХ предупреждений.
+           chplace уходит всегда: старый server.js просто молча пропустит
+           неизвестный тип, сундук останется локальным, как и работал */
+        BrixNet.sendChestPlace(plan.x, plan.z, plan.y, plan.rot, tid);
+        saveLocalTry();
       } else {
         if (window.BrixNet) {
           BrixNet.send({ t: 'bnew', pid: (BrixNet.id || 'tab') + ':p', b: chRec });
@@ -2678,11 +3768,14 @@ window.BrixBuilding = (function () {
        сервера (fuplace), состояние cont/on живёт у сервера ('fust')
        ============================================================ */
     if (plan.ty === 'fu') {
+      /* ✅ v0.9.6: печка стоит 50 камня — нет ресурсов: не ставим */
+      if (!payCost(INSTALL_COST.fu)) return;
       var fuRec = { id: 'L' + (++localSeq), ty: 'fu', x: plan.x, z: plan.z,
         y: plan.y, rot: plan.rot, by: myName, at: Date.now(),
         _ep: serverEp, cont: {}, on: 0 };
       applyRecord(fuRec);                    // у себя — СРАЗУ (оптимистично)
-      pendingPlace[tid] = { rec: fuRec, old: null, plan: plan };
+      pendingPlace[tid] = { rec: fuRec, old: null, plan: plan,
+        cost: INSTALL_COST.fu };
       if (window.BrixNet && BrixNet.mode === 'server') {
         BrixNet.sendFuPlace(plan.x, plan.z, plan.y, plan.rot, tid);
         chestPlaceFallbackTimer(tid);
@@ -2700,11 +3793,14 @@ window.BrixBuilding = (function () {
        канал сервера (wbplace), изучения живут на сервере по BRIX-ID
        ============================================================ */
     if (plan.ty === 'wb') {
+      /* ✅ v0.9.6: верстак стоит 50 скрапа + 100 дерева */
+      if (!payCost(INSTALL_COST.wb)) return;
       var wbRec = { id: 'L' + (++localSeq), ty: 'wb', x: plan.x, z: plan.z,
         y: plan.y, rot: plan.rot, by: myName, at: Date.now(),
         _ep: serverEp };
       applyWorkbench(wbRec);                 // у себя — СРАЗУ (оптимистично)
-      pendingPlace[tid] = { rec: wbRec, old: null, plan: plan };
+      pendingPlace[tid] = { rec: wbRec, old: null, plan: plan,
+        cost: INSTALL_COST.wb };
       if (window.BrixNet && BrixNet.mode === 'server') {
         if (BrixNet.sendWbPlace) {
           BrixNet.sendWbPlace(plan.x, plan.z, plan.y, plan.rot, tid);
@@ -2724,7 +3820,56 @@ window.BrixBuilding = (function () {
       }
       return;
     }
-    var rec = { id: 'L' + (++localSeq), ty: plan.ty, gx: plan.gx, gz: plan.gz,
+    /* ============================================================
+       ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК — свободная постройка как сундук/
+       верстак: свой канал сервера (sbplace), нормаль + режим потолка
+       уезжают в rec.n/rec.m. Сломан — bagList пустеет, карта смерти
+       обновляется мгновенно
+       ============================================================ */
+    if (plan.ty === 'sb') {
+      /* мешок стоит 30 ткани — нет ткани: не ставим */
+      if (!payCost(INSTALL_COST.sb)) return;
+      var sbRec = { id: 'L' + (++localSeq), ty: 'sb', x: plan.x, z: plan.z,
+        y: plan.y, rot: plan.rot, n: plan.n || [0, 1, 0], m: plan.m || 0,
+        by: myName, at: Date.now(), _ep: serverEp };
+      applySleepbag(sbRec);                  // у себя — СРАЗУ (оптимистично)
+      pendingPlace[tid] = { rec: sbRec, old: null, plan: plan,
+        cost: INSTALL_COST.sb };
+      if (window.BrixNet && BrixNet.mode === 'server') {
+        if (BrixNet.sendSbPlace) {
+          BrixNet.sendSbPlace(plan.x, plan.z, plan.y, plan.rot,
+            plan.n, plan.m, tid);
+          chestPlaceFallbackTimer(tid);
+          saveLocalTry();
+        } else {
+          removeRecord(sbRec);
+          refundCost(INSTALL_COST.sb);
+          if (window.BrixHud) BrixHud.toast(L(
+            'Мешок пока НЕ поставлен: старый server.js — замени server.js из архива и перезапусти сервер',
+            'Sleeping bag needs the updated server.js'), 9);
+        }
+      } else {
+        if (window.BrixNet) {
+          BrixNet.send({ t: 'bnew', pid: (BrixNet.id || 'tab') + ':p', b: sbRec });
+        }
+        saveLocal();
+      }
+      return;
+    }
+    /* ============================================================
+       ✅ v0.9.6 СТОИМОСТЬ УСТАНОВКИ: сеточная деталь (солома) или дверь
+       списывают ресурсы ПЕРЕД постановкой. Нет ресурсов — ЛКМ молчит,
+       тост «Не хватает ресурсов» (и призрак уже горит красным — canAfford
+       в updateGhost). Сервер откажет (bdeny) — вернём (refundCost)
+       ============================================================ */
+    var pay = installCost(plan.ty);
+    if (!payCost(pay)) return;
+    var rec = { id: 'L' + (++localSeq), ty: plan.ty,
+      /* ✅ v0.9.5: сеточные детали сразу СОЛОМА (tier 0, хп 100) — вид и
+         ХП-бар верные СРАЗУ, до эха сервера (было «дерево 100/350») */
+      tier: UPG_PIECES[plan.ty] ? 0 : undefined,
+      hp: UPG_PIECES[plan.ty] ? TIER_HP[0] : undefined,
+      gx: plan.gx, gz: plan.gz,
       top: plan.top, by: myName, at: Date.now(), _ep: serverEp };   // ✅ v0.4.13
     if (plan.e !== undefined) rec.e = plan.e;
     if (plan.lv === 1) rec.lv = 1;   /* ✅ v0.4.44: стена/потолок 2 этажа */
@@ -2733,7 +3878,8 @@ window.BrixBuilding = (function () {
     // — при отказе сервера вернём на место
     // ✅ v0.4.12: храним ПЛАН — при nofound сервер доберёт фундамент
     // из бэкапа и мы ОДИН раз повторим установку автоматически
-    pendingPlace[tid] = { rec: rec, old: rec._replacedOld || null, plan: plan };
+    pendingPlace[tid] = { rec: rec, old: rec._replacedOld || null, plan: plan,
+      cost: pay };
     if (window.BrixNet && BrixNet.mode === 'server') {
       BrixNet.sendBplace(plan.ty, plan.gx, plan.gz, plan.e, plan.top, tid,
         plan.px, plan.pz, plan.lv);
@@ -2820,9 +3966,13 @@ window.BrixBuilding = (function () {
     return e2;
   }
 
-  /** лампочка замка: зелёная (кода нет) / красная (код есть) */
+  /** лампочка замка: зелёная (кода нет) / красная (код есть).
+      ✅ v0.9.4: замок С ДВУХ СТОРОН — красим ОБЕ лампы */
   function updateLight(en) {
-    if (en && en.dot && _mat) en.dot.material = en.rec.hc ? _mat.lampOff : _mat.lampOn;
+    if (en && _mat) {
+      if (en.dot) en.dot.material = en.rec.hc ? _mat.lampOff : _mat.lampOn;
+      if (en.dot2) en.dot2.material = en.rec.hc ? _mat.lampOff : _mat.lampOn;
+    }
   }
   /** привести меш двери к rec (без анимации — для снимков/рестарта) */
   function applyDoorState(en) {
@@ -2913,9 +4063,13 @@ window.BrixBuilding = (function () {
     var targets = [];
     doorEntries.forEach(function (en) {
       if (en.leaf) targets.push(en.leaf);
+      /* ✅ v0.9.4: замок с ДВУХ сторон — хитбоксы и лампы обеих сторон */
       if (en.lock) targets.push(en.lock);
       if (en.lockHit) targets.push(en.lockHit);   // ✅ fix 0.4.12: большой хитбокс
       if (en.dot) targets.push(en.dot);
+      if (en.lock2) targets.push(en.lock2);
+      if (en.lockHit2) targets.push(en.lockHit2);
+      if (en.dot2) targets.push(en.dot2);
     });
     if (!targets.length) return;
     _intRay.setFromCamera(center2, _camera);
@@ -3236,9 +4390,10 @@ window.BrixBuilding = (function () {
     });
   }
 
-  /** UI занят для игры: чужие меню + наша клавиатура + перелаз */
+  /** UI занят для игры: чужие меню + наша клавиатура + перелаз.
+      ✅ v0.9.4: открытое КОЛЕСО УЛУЧШЕНИЙ тоже гасит движение/удары */
   function isUiBlocked() {
-    return !!vault || pad.open || uiBlocked();
+    return !!vault || pad.open || upg.open || uiBlocked();
   }
 
   /* ---------- ✅ v0.4.10 ПУЛЯ: где её останавливает постройка.
@@ -3291,12 +4446,13 @@ window.BrixBuilding = (function () {
   function pieceInfo(id) {
     var en = pieceById.get(String(id || ''));
     if (!en) return null;
-    return { id: en.rec.id, ty: en.rec.ty, group: en.group };
+    return { id: en.rec.id, ty: en.rec.ty, group: en.group,
+      tier: en.rec.tier };   /* ✅ v0.9.5: тир — для звука удара */
   }
   function localHit(id, tool) {
     var en = pieceById.get(String(id || ''));
     if (!en) return null;
-    var max = buildMaxHp(en.rec.ty);
+    var max = buildMaxHpTier(en.rec.ty, en.rec.tier);   /* ✅ v0.9.4: хп уровня */
     var dmg = BUILD_DMG[tool] || 0;
     if (!dmg) return null;
     /* ✅ v0.4.31: урон дробный, округляем до 0.001 — копится точно,
@@ -3337,6 +4493,8 @@ window.BrixBuilding = (function () {
     f: ['ФУНДАМЕНТ', 'FOUNDATION'], w: ['СТЕНА', 'WALL'],
     wi: ['ОКНО', 'WINDOW'], dw: ['ДВЕРНОЙ ПРОЁМ', 'DOORWAY'],
     dr: ['ДВЕРЬ', 'DOOR'], c: ['ПОТОЛОК', 'CEILING'], ch: ['СУНДУК', 'CHEST'],
+    /* ✅ v0.10.0 */
+    sb: ['СПАЛЬНЫЙ МЕШОК', 'SLEEPING BAG'],
     /* ✅ v0.9.8 */
     fu: ['ПЕЧКА', 'FURNACE'], ld: ['ЛЕСТНИЦА', 'LADDER'],
     wb: ['ВЕРСТАК', 'WORKBENCH']
@@ -3400,13 +4558,18 @@ window.BrixBuilding = (function () {
     if (!hpBar.id) { hpBarHide(); return; }
     var en = pieceById.get(hpBar.id);
     if (!en || !en.rec) { hpBar.id = null; hpBarHide(); return; }   // сломали — бар исчез
-    var max = buildMaxHp(en.rec.ty);
+    var max = buildMaxHpTier(en.rec.ty, en.rec.tier);   /* ✅ v0.9.4: хп уровня */
     var hp = pieceHp.has(hpBar.id) ? pieceHp.get(hpBar.id)
       : (en.rec.hp !== undefined ? en.rec.hp : max);
     if (hp > max) hp = max;
     ensureHpBar();
     var nm = PIECE_HP_NAME[en.rec.ty] || ['ПОСТРОЙКА', 'BUILD'];
     var nmTxt = L(nm[0], nm[1]);
+    /* ✅ v0.9.4: уровень в подписи ХП-бара — «СТЕНА · КАМЕНЬ» */
+    if (UPG_PIECES[en.rec.ty]) {
+      var tr = tierOf(en.rec);
+      nmTxt += ' · ' + L(TIER_NAME[tr][0], TIER_NAME[tr][1]);
+    }
     if (hpBar.name.textContent !== nmTxt) hpBar.name.textContent = nmTxt;
     var pct = Math.max(0, Math.min(100, hp / max * 100));
     var wTxt = pct.toFixed(1) + '%';
@@ -3559,7 +4722,7 @@ window.BrixBuilding = (function () {
         'background:rgba(30,29,26,0.88);border:1px solid rgba(255,255,255,0.14);' +
         'display:flex;align-items:center;justify-content:center;' +
         'transition:transform .12s ease,border-color .12s ease,background .12s ease;">' +
-        svgIcon(PIECES[i].id, 36) + '</div>';
+        menuIcon(PIECES[i].id, 40) + '</div>';
     }
     // центр: выбранная деталь
     html += '<div class="bwm-center" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);' +
@@ -3597,7 +4760,7 @@ window.BrixBuilding = (function () {
     }
     var piece = PIECES[idx];
     if (menu.center) {
-      menu.center.querySelector('.bwm-cicon').innerHTML = svgIcon(piece.id, 40);
+      menu.center.querySelector('.bwm-cicon').innerHTML = menuIcon(piece.id, 46);
       menu.center.querySelector('.bwm-cname').textContent =
         L(piece.name, piece.nameEn);
     }
@@ -3670,6 +4833,451 @@ window.BrixBuilding = (function () {
   }
 
   /* ============================================================
+     ✅ v0.9.4 3D-ПРЕВЬЮ ДЕТАЛЕЙ В МЕНЮ СТРОИТЕЛЬСТВА (просьба игрока
+     «заменить SVG-иконки на 3D-превью предметов»): каждая деталь
+     рендерится ОДИН РАЗ офскрин-рендером (128×128, прозрачный фон,
+     изометрическая камера, студийный свет) в data-URL. Кэш prevCache;
+     SVG-иконка остаётся запасным вариантом, если WebGL недоступен.
+     Геометрии/материалы — ОБЩИЕ с игрой (рендер только читает их).
+     ============================================================ */
+  var prevCache = {};       // kind -> dataURL | null (null — SVG-фолбэк)
+  var _prevR = null;
+  function prevRenderer() {
+    if (_prevR) return _prevR;
+    _prevR = new THREE.WebGLRenderer({ antialias: true, alpha: true,
+      preserveDrawingBuffer: true });
+    _prevR.setSize(128, 128);
+    _prevR.setClearColor(0x000000, 0);
+    if (_prevR.outputColorSpace !== undefined && THREE.SRGBColorSpace !== undefined) {
+      _prevR.outputColorSpace = THREE.SRGBColorSpace;
+    }
+    return _prevR;
+  }
+  var _prevGray = null;
+  function prevGrayMat() {
+    if (!_prevGray) {
+      _prevGray = new THREE.MeshStandardMaterial({ color: 0xb9b3a6,
+        roughness: 0.85, metalness: 0.04 });
+      _prevGray.accent = new THREE.MeshStandardMaterial({ color: 0x8f887a,
+        roughness: 0.9, metalness: 0.04 });
+    }
+    return _prevGray;
+  }
+  /** меш-композиция детали (те же геометрии, что в ghost/постановке) */
+  function prevGroup(kind) {
+    var g = new THREE.Group();
+    var gm = prevGrayMat();
+    function M(geo, mat, x, y, z) {
+      var m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y || 0, z || 0);
+      g.add(m);
+      return m;
+    }
+    if (kind === 'f') {
+      M(_geo.deck, gm, 0, -DECK_T / 2);
+      [[-1.26, -1.26], [1.26, -1.26], [1.26, 1.26], [-1.26, 1.26]].forEach(function (o) {
+        var p = M(_geo.post, gm.accent, o[0], -0.6, o[1]);
+        p.scale.y = 1.2;
+      });
+      M(_geo.dbeamX, gm.accent, 0, -0.06, CELL / 2 - 0.08);
+      M(_geo.dbeamX, gm.accent, 0, -0.06, -(CELL / 2 - 0.08));
+      M(_geo.dbeamZ, gm.accent, CELL / 2 - 0.08, -0.06, 0);
+      M(_geo.dbeamZ, gm.accent, -(CELL / 2 - 0.08), -0.06, 0);
+    } else if (kind === 'w') {
+      M(_geo.wall, gm, 0, WALL_H / 2);
+      M(_geo.wbeam, gm.accent, 0, WALL_H * 0.48);
+    } else if (kind === 'wi' || kind === 'dw' || kind === 'dr') {
+      if (kind === 'wi') {
+        M(_geo.wiBot, gm, 0, WI_Y0 / 2);
+        M(_geo.wiTop, gm, 0, WI_Y1 + (WALL_H - WI_Y1) / 2);
+        M(_geo.wiSide, gm, -(CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);
+        M(_geo.wiSide, gm, (CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);
+        M(_geo.wiSill, gm.accent, 0, WI_Y0);
+        M(_geo.wiLintel, gm.accent, 0, WI_Y1);
+      } else {
+        M(_geo.dwSide, gm, -(CELL / 2 + DW_HALF) / 2, WALL_H / 2);
+        M(_geo.dwSide, gm, (CELL / 2 + DW_HALF) / 2, WALL_H / 2);
+        M(_geo.dwTop, gm, 0, DW_H + (WALL_H - DW_H) / 2);
+        M(_geo.dwTrimV, gm.accent, -(DW_HALF + 0.06), DW_H / 2);
+        M(_geo.dwTrimV, gm.accent, DW_HALF + 0.06, DW_H / 2);
+        M(_geo.dwTrimH, gm.accent, 0, DW_H + 0.06);
+        if (kind === 'dr') {
+          M(_geo.doorLeaf, gm.accent, 0, DW_H / 2, 0.2);
+          M(_geo.lockBox, gm, 0.35, 1.42, 0.26);
+        }
+      }
+    } else if (kind === 'c') {
+      M(_geo.ceil, gm, 0, CEIL_T / 2);
+      M(_geo.joist, gm.accent, 0, -0.075, 0.75);
+      M(_geo.joist, gm.accent, 0, -0.075, -0.75);
+    } else if (kind === 'ld') {
+      var LG = ladderGeo();
+      for (var k = 0; k < LDR.LO_N; k++) {
+        M(LG.riserL, gm.accent, -0.7, LDR.LO_RISE * (k + 1) - LDR.LO_RISE / 2,
+          LDR.Z_F - LDR.LO_RUN * k - LDR.LO_RUN / 2);
+        M(LG.treadL, gm, -0.7, LDR.LO_RISE * (k + 1) + 0.0275,
+          LDR.Z_F - LDR.LO_RUN * k - LDR.LO_RUN / 2);
+      }
+      M(LG.landing, gm, 0, LDR.MID - 0.06, -0.75);
+      for (var j = 0; j < LDR.UP_N; j++) {
+        M(LG.riserU, gm.accent, 0.7, LDR.MID + LDR.UP_RISE * (j + 1) - LDR.UP_RISE / 2,
+          LDR.Z_B + LDR.UP_RUN * j + LDR.UP_RUN / 2);
+        M(LG.treadU, gm, 0.7, LDR.MID + LDR.UP_RISE * (j + 1) + 0.0275,
+          LDR.Z_B + LDR.UP_RUN * j + LDR.UP_RUN / 2);
+      }
+      /* ✅ v0.9.6: задержка верха — и в превью меню строительства */
+      M(LG.capRiser, gm.accent, 0.7,
+        LDR.MID + LDR.UP_RISE * LDR.UP_N - LDR.UP_RISE / 2, (LDR.Z_F + CELL / 2) / 2);
+      M(LG.capTread, gm, 0.7,
+        LDR.MID + LDR.UP_RISE * LDR.UP_N + 0.0275, (LDR.Z_F + CELL / 2) / 2);
+    } else if (kind === 'ch') {
+      var cg = buildChestGroup({ id: 'prev' });
+      g.add(cg.group);
+    } else if (kind === 'fu') {
+      furnTemplateGet(function (tpl) { g.add(tpl.clone(true)); });
+    } else if (kind === 'wb') {
+      wbTemplateGet(function (tpl) { g.add(tpl.clone(true)); });
+    } else if (kind === 'sb') {
+      /* ✅ v0.10.0: мешок в превью меню строительства. Рендер синхронный:
+         если GLB ещё не доехал — рисуем fallback «матрас», после загрузки
+         превью пересоздастся из модели (кэш сбрасывается при смене вида).
+         ✅ v0.10.0a: клон ребейзится (центр по XZ, низ в 0) — иначе
+         внутреннее смещение шаблона уводило мешок из кадра превью */
+      if (sbTemplate) g.add(sbRebaseClone(sbTemplate));
+      else { sbTemplateGet(function () {}); g.add(sbFallbackTemplate()); }
+    } else {
+      return null;
+    }
+    return g;
+  }
+  /** dataURL 3D-превью (или null — рисуем SVG) */
+  function piecePreview(kind) {
+    if (kind in prevCache) return prevCache[kind];
+    var url = null;
+    try {
+      if (!inited || !_geo) throw new Error('not inited');
+      var r = prevRenderer();
+      var sc = new THREE.Scene();
+      sc.add(new THREE.AmbientLight(0xffffff, 0.6));
+      var dl = new THREE.DirectionalLight(0xfff2dd, 1.3);
+      dl.position.set(2.4, 3.4, 2.6); sc.add(dl);
+      var dl2 = new THREE.DirectionalLight(0x9db6d8, 0.55);
+      dl2.position.set(-2.2, 1.6, -2.4); sc.add(dl2);
+      var grp = prevGroup(kind);
+      if (!grp) throw new Error('no group');
+      sc.add(grp);
+      var bb = new THREE.Box3().setFromObject(grp);
+      var size = bb.getSize(new THREE.Vector3());
+      var ctr = bb.getCenter(new THREE.Vector3());
+      var d = Math.max(size.x, size.y, size.z, 0.01);
+      var cam = new THREE.PerspectiveCamera(30, 1, 0.01, 60);
+      cam.position.set(ctr.x + d * 1.05, ctr.y + d * 0.8, ctr.z + d * 1.05);
+      cam.lookAt(ctr);
+      r.render(sc, cam);
+      url = r.domElement.toDataURL('image/png');
+    } catch (e) { url = null; }
+    prevCache[kind] = url;
+    return url;
+  }
+  /** <img> 3D-превью или SVG-фолбэк */
+  function menuIcon(kind, size) {
+    var url = piecePreview(kind);
+    if (url) {
+      return '<img src="' + url + '" width="' + size + '" height="' + size +
+        '" style="display:block;filter:drop-shadow(0 2px 4px rgba(0,0,0,.5));" draggable="false" alt="">';
+    }
+    return svgIcon(kind, size);
+  }
+  function disposePreviewRenderer() {
+    if (_prevR) { _prevR.dispose(); _prevR = null; }
+  }
+
+  /* ============================================================
+     ✅ v0.9.4 КОЛЕСО УЛУЧШЕНИЯ (киянка + Z): наведи прицел на постройку
+     с киянкой в руках, жми Z — колесо «Дерево / Камень / Металл».
+     Выбор мышью (как в меню деталей), ЛКМ — улучшить. Прыжок через
+     уровень списывает ресурсы ВСЕХ промежуточных уровней.
+     ============================================================ */
+  var upg = { open: false, el: null, segs: [], hover: -1, accX: 0, accY: 0,
+    rec: null, tiers: [1, 2, 3] };
+  var UPG_ANGLES = [270, 30, 150];   // экран. углы сегментов (дерево/камень/металл)
+
+  function holdingHammer() {
+    try {
+      var inv = window.BrixInventory && BrixInventory.get();
+      if (!inv) return false;
+      var it = inv.getSelectedItem();
+      return !!(it && it.tool === 'hammer');
+    } catch (e) { return false; }
+  }
+
+  /** прицел на УЛУЧШАЕМУЮ постройку (6 м) — возвращает запись или null */
+  var _upgRay = null;
+  function upgAim() {
+    if (!inited || !_upgRay || !_camera || !center2) return null;
+    if (pad.open || vault || menu.open || uiBlocked()) return null;
+    if (!window.BrixGame || BrixGame.state.phase !== 'playing') return null;
+    if (!hitGroups.length) return null;
+    _upgRay.setFromCamera(center2, _camera);
+    _upgRay.far = 6.0;
+    var hits = _upgRay.intersectObjects(hitGroups, true);
+    if (!hits.length) return null;
+    var pc = findPiece(hits[0].object);
+    if (!pc || !pc.id) return null;
+    var en = pieceById.get(pc.id);
+    if (!en || !en.rec || !UPG_PIECES[en.rec.ty]) return null;
+    return en.rec;
+  }
+
+  function costText(cost) {
+    if (!cost) return '';
+    var parts = [];
+    for (var k in cost) {
+      var nm = (window.BrixItems && BrixItems[k]) ? (L(BrixItems[k].name, BrixItems[k].nameEn))
+        : k;
+      parts.push(cost[k] + ' ' + nm.toLowerCase());
+    }
+    return parts.join(' + ');
+  }
+
+  function buildUpgDom() {
+    var el = document.createElement('div');
+    el.id = 'brixUpgMenu';
+    el.style.cssText = 'position:fixed;inset:0;z-index:60;display:none;pointer-events:none;';
+    var html = '<div style="position:absolute;inset:0;background:radial-gradient(circle at 50% 46%,rgba(0,0,0,0.34),rgba(0,0,0,0.12) 55%,rgba(0,0,0,0));"></div>';
+    html += '<div class="buw-wrap" style="position:absolute;left:50%;top:46%;width:320px;height:320px;transform:translate(-50%,-50%);">';
+    html += '<div style="position:absolute;inset:30px;border-radius:50%;' +
+      'background:radial-gradient(circle,rgba(24,23,20,0.3) 50%,rgba(24,23,20,0.6) 72%,rgba(24,23,20,0.1) 73%);' +
+      'box-shadow:0 10px 44px rgba(0,0,0,0.5),inset 0 0 0 1px rgba(255,255,255,0.08);"></div>';
+    for (var i = 0; i < 3; i++) {
+      var a = UPG_ANGLES[i] * Math.PI / 180;
+      var px = 160 + Math.cos(a) * 108, py = 160 + Math.sin(a) * 108;
+      html += '<div class="buw-seg" data-i="' + i + '" style="position:absolute;left:' + px + 'px;top:' + py + 'px;' +
+        'transform:translate(-50%,-50%);width:78px;height:78px;border-radius:50%;' +
+        'background:rgba(30,29,26,0.9);border:1px solid rgba(255,255,255,0.14);' +
+        'display:flex;flex-direction:column;align-items:center;justify-content:center;' +
+        'transition:transform .12s ease,border-color .12s ease,background .12s ease;">' +
+        '<div class="buw-tname font-h" style="font-size:11px;letter-spacing:.1em;color:#f2ead6;text-transform:uppercase;"></div>' +
+        '<div class="buw-tcost" style="margin-top:2px;font:10px/1.3 Consolas,monospace;color:#bfb9ab;text-align:center;padding:0 4px;"></div>' +
+        '</div>';
+    }
+    html += '<div class="buw-center" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);' +
+      'width:150px;height:150px;border-radius:50%;background:rgba(20,19,17,0.94);' +
+      'border:1px solid rgba(255,255,255,0.16);display:flex;flex-direction:column;' +
+      'align-items:center;justify-content:center;box-shadow:0 6px 26px rgba(0,0,0,0.55);text-align:center;">' +
+      '<div class="buw-pname font-h" style="font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#f2ead6;"></div>' +
+      '<div class="buw-lvl" style="margin-top:5px;font:12px Consolas,monospace;color:#e2b13c;"></div>' +
+      '<div class="buw-hp" style="margin-top:3px;font:11px Consolas,monospace;color:#9a948a;"></div></div>';
+    html += '</div>';
+    html += '<div class="buw-foot" style="position:absolute;left:50%;top:calc(46% + 196px);' +
+      'transform:translateX(-50%);max-width:460px;text-align:center;' +
+      'color:#cfc8bb;font:12px/1.5 Consolas,monospace;text-shadow:0 1px 3px rgba(0,0,0,.9);"></div>';
+    html += '<div style="position:absolute;left:50%;top:calc(46% + 224px);transform:translateX(-50%);' +
+      'color:#8b918a;font:11px Consolas,monospace;text-shadow:0 1px 2px rgba(0,0,0,.9);">' +
+      L('ЛКМ — улучшить · Z / Esc — закрыть', 'LMB — upgrade · Z / Esc — close') + '</div>';
+    el.innerHTML = html;
+    document.body.appendChild(el);
+    upg.el = el;
+    upg.segs = [];
+    var segs = el.querySelectorAll('.buw-seg');
+    for (var s = 0; s < segs.length; s++) upg.segs.push(segs[s]);
+  }
+
+  function paintUpg() {
+    if (!upg.el || !upg.rec) return;
+    var rec = upg.rec;
+    var curTier = tierOf(rec);
+    var piece = PIECES.filter(function (p) { return p.id === rec.ty; })[0] ||
+      { name: rec.ty, nameEn: rec.ty };
+    var info = upg.el.querySelector('.buw-pname');
+    if (info) info.textContent = L(piece.name, piece.nameEn);
+    var maxT = UPG_COST[rec.ty] ? (UPG_COST[rec.ty][3] ? 3 : (UPG_COST[rec.ty][2] ? 2 : 1)) : 1;
+    var lvlEl = upg.el.querySelector('.buw-lvl');
+    var hpEl = upg.el.querySelector('.buw-hp');
+    var sel = upg.hover >= 0 ? upg.tiers[upg.hover] : -1;
+    if (lvlEl) {
+      lvlEl.textContent = L(TIER_NAME[curTier][0], TIER_NAME[curTier][1]) +
+        (sel > 0 ? '  →  ' + L(TIER_NAME[sel][0], TIER_NAME[sel][1]) : '');
+    }
+    var hpNow = buildMaxHpTier(rec.ty, curTier);
+    if (hpEl) {
+      hpEl.textContent = sel > 0
+        ? hpNow + ' → ' + TIER_HP[sel] + ' HP'
+        : hpNow + ' HP';
+    }
+    for (var i = 0; i < upg.segs.length; i++) {
+      var t = upg.tiers[i];
+      var cost = upgCostSum(rec.ty, curTier, t);
+      var can = !!cost && t > curTier;
+      var seg = upg.segs[i];
+      var nmEl = seg.querySelector('.buw-tname');
+      var cEl = seg.querySelector('.buw-tcost');
+      if (nmEl) nmEl.textContent = L(TIER_NAME[t][0], TIER_NAME[t][1]);
+      if (cEl) cEl.textContent = can ? costText(cost) : '—';
+      var hl = i === upg.hover;
+      seg.style.opacity = can ? '1' : '0.42';
+      seg.style.borderColor = hl ? '#e2b13c' : 'rgba(255,255,255,0.14)';
+      seg.style.background = hl ? 'rgba(84,62,20,0.92)' : 'rgba(30,29,26,0.9)';
+      seg.style.transform = 'translate(-50%,-50%) scale(' + (hl ? 1.14 : 1) + ')';
+    }
+    var foot = upg.el.querySelector('.buw-foot');
+    if (foot) {
+      var txt = '';
+      if (sel > 0) {
+        var cost2 = upgCostSum(rec.ty, curTier, sel);
+        if (cost2) txt = L('Улучшить до ' + L(TIER_NAME[sel][0], TIER_NAME[sel][1]).toLowerCase() + ': ' + costText(cost2),
+          'Upgrade to ' + TIER_NAME[sel][1].toLowerCase() + ': ' + costText(cost2));
+        else txt = L('Этот уровень недоступен для детали', 'Tier not available for this piece');
+      } else {
+        txt = curTier >= maxT
+          ? L('Постройка уже максимального уровня', 'Already at max tier')
+          : L('Выбери уровень колесом мыши', 'Pick a tier with the mouse');
+      }
+      foot.textContent = txt;
+    }
+  }
+
+  function openUpg(rec) {
+    if (upg.open) return;
+    if (!window.BrixGame || BrixGame.state.phase !== 'playing' || uiBlocked()) return;
+    if (!rec || !UPG_PIECES[rec.ty]) return;
+    if (!upg.el) buildUpgDom();
+    upg.rec = rec;
+    upg.open = true;
+    upg.accX = 0; upg.accY = 0; upg.hover = -1;
+    upg.el.style.display = 'block';
+    paintUpg();
+    if (ghost.group) ghost.group.visible = false;
+    if (window.menuAudio) menuAudio.click();
+  }
+  function closeUpg(silent) {
+    if (!upg.open) return;
+    upg.open = false;
+    upg.rec = null;
+    if (upg.el) upg.el.style.display = 'none';
+    upg.hover = -1;
+    if (!silent && window.menuAudio) menuAudio.click();
+  }
+  function toggleUpg() {
+    /* ✅ Z с киянкой: колесо улучшений. Без киянки — false (меню плана) */
+    if (upg.open) { closeUpg(); return true; }
+    if (!holdingHammer()) return false;
+    var rec = upgAim();
+    if (!rec) {
+      if (window.BrixHud) {
+        BrixHud.toast(L('Киянка: наведи прицел на свою постройку (фундамент/стену/окно/проём/потолок/лестницу) рядом',
+          'Mallet: aim at your build piece nearby'), 3);
+      }
+      return true;
+    }
+    openUpg(rec);
+    return true;
+  }
+  function upgMouseMove(e) {
+    if (!upg.open) return;
+    if (document.pointerLockElement) {
+      upg.accX += e.movementX || 0;
+      upg.accY += e.movementY || 0;
+    } else {
+      upg.accX = e.clientX - window.innerWidth / 2;
+      upg.accY = e.clientY - window.innerHeight * 0.46;
+    }
+    var len = Math.hypot(upg.accX, upg.accY);
+    if (len < 20) { upg.hover = -1; paintUpg(); return; }
+    var a = Math.atan2(upg.accY, upg.accX) * 180 / Math.PI;
+    var best = -1, bestD = 1e9;
+    for (var i = 0; i < 3; i++) {
+      var d = Math.abs(((a - UPG_ANGLES[i]) % 360 + 540) % 360 - 180);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    var newHover = bestD < 46 ? best : -1;
+    var curT = tierOf(upg.rec);
+    if (newHover >= 0) {
+      var t2 = upg.tiers[newHover];
+      var ok = !!upgCostSum(upg.rec.ty, curT, t2) && t2 > curT;
+      if (!ok) newHover = -1;      // недоступный уровень не подсвечиваем
+    }
+    if (newHover !== upg.hover) {
+      upg.hover = newHover;
+      if (window.menuAudio) menuAudio.hover();   /* fix v0.9.5: tick не существует */
+    }
+    paintUpg();
+  }
+  /** ЛКМ в колесе — улучшить выбранное (списать ресурсы, применить, на сервер) */
+  function upgClick() {
+    if (!upg.open || !upg.rec) return;
+    if (upg.hover < 0) { closeUpg(); return; }
+    var rec = upg.rec;
+    var t = upg.tiers[upg.hover];
+    confirmUpgrade(rec, t);
+    closeUpg(true);
+  }
+  function confirmUpgrade(rec, tierTo) {
+    var inv = window.BrixInventory && BrixInventory.get();
+    if (!inv) return;
+    var curTier = tierOf(rec);
+    if (tierTo <= curTier) return;
+    var cost = upgCostSum(rec.ty, curTier, tierTo);
+    if (!cost) return;
+    /* хватает ли ресурсов */
+    for (var k in cost) {
+      if (inv.countItem(k) < cost[k]) {
+        if (window.BrixHud) {
+          BrixHud.toast(L('Не хватает ресурсов: ' + costText(cost),
+            'Not enough resources: ' + costText(cost)), 4);
+        }
+        if (window.menuAudio) menuAudio.error();   /* fix v0.9.5: deny не существует */
+        return;
+      }
+    }
+    for (var k2 in cost) inv.removeCountByItem(k2, cost[k2]);
+    /* локально: уровень + ПОЛНОЕ ХП нового уровня (как в Rust) */
+    rec.tier = tierTo;
+    rec.hp = TIER_HP[tierTo];
+    pieceHp.set(rec.id, rec.hp);
+    applyUpgradeLook(rec.id);
+    if (window.BrixHud) {
+      BrixHud.toast(L('Улучшено: ' + TIER_NAME[tierTo][0] + ' (' + TIER_HP[tierTo] +
+        ' HP) — ' + costText(cost), TIER_NAME[tierTo][1] + ' upgrade (' + TIER_HP[tierTo] +
+        ' HP) — ' + costText(cost)), 4);
+    }
+    if (window.BrixSfx) {
+      BrixSfx.play('build' + (1 + Math.floor(Math.random() * 3)),
+        { volume: 0.7, jitter: 0.04 });
+    }
+    if (window.BrixNet && BrixNet.mode === 'server') {
+      /* сервер проверит дистанцию/уровень и разошлёт bupg ВСЕМ (+диск) */
+      BrixNet.send({ t: 'bupg', id: rec.id, tier: tierTo });
+    } else if (window.BrixNet && BrixNet.mode === 'tabs') {
+      BrixNet.send({ t: 'bupg', id: rec.id, tier: tierTo, hp: rec.hp });
+      saveLocal();
+    } else {
+      saveLocal();
+    }
+  }
+  /** сервер/вкладка прислал улучшение — применить уровень и вид у всех */
+  function onBupg(msg) {
+    if (!msg || !msg.id) return;
+    var en = pieceById.get(String(msg.id));
+    if (!en || !en.rec) return;
+    var t = Math.max(0, Math.min(3, msg.tier | 0));
+    en.rec.tier = t;
+    if (typeof msg.hp === 'number') en.rec.hp = msg.hp;
+    else en.rec.hp = TIER_HP[t];
+    pieceHp.set(en.rec.id, en.rec.hp);
+    applyUpgradeLook(en.rec.id);
+    saveLocal();
+  }
+  /** пересборка детали с новым уровнем (материалы + деталировка) */
+  function applyUpgradeLook(id) {
+    var en = pieceById.get(String(id));
+    if (!en || !en.rec || !UPG_PIECES[en.rec.ty]) return;
+    var rec = en.rec;
+    removeRecord(rec);      // снесёт старые меши и почистит реестры
+    applyRecord(rec, { silent: true });   // пересоберёт с rec.tier
+  }
+
+  /* ============================================================
      ПОДСКАЗКА НАД ХОТБАРОМ
      ============================================================ */
   var hintEl = null;
@@ -3686,6 +5294,14 @@ window.BrixBuilding = (function () {
 
   function updateHint() {
     var el = ensureHint();
+    /* ✅ v0.9.4: подсказка КИЯНКИ — улучшение построек по Z */
+    if (holdingHammer() && !upg.open && window.BrixGame &&
+        BrixGame.state.phase === 'playing' && !isUiBlocked()) {
+      el.textContent = L('КИЯНКА · наведись на постройку — Z: улучшить (Дерево/Камень/Металл)',
+        'MALLET · aim at a build piece — Z: upgrade (Wood/Stone/Metal)');
+      el.style.display = 'block';
+      return;
+    }
     var on = holdingPlan() && !menu.open && window.BrixGame &&
       BrixGame.state.phase === 'playing' && !isUiBlocked();
     if (!on) { el.style.display = 'none'; return; }
@@ -3721,6 +5337,7 @@ window.BrixBuilding = (function () {
     _intRay = new THREE.Raycaster();   // ✅ v0.4.10: луч F по двери/замку
     _bRay = new THREE.Raycaster();     // ✅ v0.4.10: луч пули по постройкам
     _hpRay = new THREE.Raycaster();    // ✅ v0.4.31: луч ХП-бара прицела
+    _upgRay = new THREE.Raycaster();   // ✅ v0.9.4: луч киянки (улучшение)
     rebuildGhost();
 
     // ✅ v0.4.9: СРАЗУ после сборки материалов/призрака — раньше inited
@@ -3743,6 +5360,10 @@ window.BrixBuilding = (function () {
          остался старый doorMove */
       BrixSfx.load('doorOpen', sfxUrl('assets/sfx/door/door_open_0.ogg'));
       BrixSfx.load('doorClose', sfxUrl('assets/sfx/door/door_close_2.ogg'));
+      /* ✅ v0.9.4 СУНДУК: звуки владельца MetalBox_Open/Close.wav —
+         открытие и закрытие крышки (старый doorMove-«удар дерева» снят) */
+      BrixSfx.load('chestOpen', sfxUrl('assets/sfx/metal/box_open.wav'));
+      BrixSfx.load('chestClose', sfxUrl('assets/sfx/metal/box_close.wav'));
     }
 
     // сеть: постройки авторитетны у сервера; вкладки — через BroadcastChannel
@@ -3757,6 +5378,7 @@ window.BrixBuilding = (function () {
       BrixNet.on('bcodedeny', onBdenyD);
       BrixNet.on('bdeny-d', onBdenyD);
       BrixNet.on('bwipe', onBwipe);   // ✅ v0.4.13: мир очищен батником
+      BrixNet.on('bupg', onBupg);     // ✅ v0.9.4: улучшение постройки (сервер/вкладки)
     }
     if (window.BrixNet && BrixNet.mode !== 'server') loadLocal();
     else {
@@ -3774,10 +5396,13 @@ window.BrixBuilding = (function () {
 
     // мышь: меню выбора детали живёт на дельтах pointer lock
     document.addEventListener('mousemove', menuMouseMove);
+    /* ✅ v0.9.4: колесо улучшений — та же мышь */
+    document.addEventListener('mousemove', upgMouseMove);
     // ✅ v0.4.10: клавиатура кодового замка (цифры/F/Esc)
     document.addEventListener('keydown', padKeyDown);
     _onLockChange = function () {
       if (!document.pointerLockElement && menu.open) closeMenu(true);
+      if (!document.pointerLockElement && upg.open) closeUpg(true);
     };
     document.addEventListener('pointerlockchange', _onLockChange);
 
@@ -3797,6 +5422,8 @@ window.BrixBuilding = (function () {
     if (placeCd > 0) placeCd = Math.max(0, placeCd - dt);
     // ✅ страховка: план убрали из рук — меню закрывается само
     if (menu.open && !holdingPlan()) closeMenu(true);
+    /* ✅ v0.9.4: киянку убрали из рук — колесо улучшений закрывается */
+    if (upg.open && !holdingHammer()) closeUpg(true);
     updateGhost();
     updateHint();
     // ✅ v0.4.10: анимация дверей (плавное вращение полотна)
@@ -3809,15 +5436,17 @@ window.BrixBuilding = (function () {
         if (en.anim.t >= 0.5) { en.leafPivot.rotation.y = en.anim.to; en.anim = null; }
       }
     });
-    /* ✅ v0.4.22: плавное открытие/закрытие крышек сундуков */
+    /* ✅ v0.4.22: плавное открытие/закрытие крышек сундуков.
+       ✅ v0.9.4: быстрее (dt*13) — крышка ВСТАЁТ вверх без задержки */
     chestRecs.forEach(function (en) {
       if (Math.abs(en.open - en.target) > 0.001) {
-        en.open += (en.target - en.open) * Math.min(1, dt * 7);
+        en.open += (en.target - en.open) * Math.min(1, dt * 13);
         if (Math.abs(en.open - en.target) < 0.002) en.open = en.target;
         if (en.lidPivot) en.lidPivot.rotation.x = CHEST_OPEN_ANGLE * en.open;
       }
     });
-    /* ✅ v0.4.44: огонь в устье печки (вкл/выкл + лёгкое мерцание) */
+    /* ✅ v0.4.44: огонь в устье печки (вкл/выкл + лёгкое мерцание).
+       ✅ v0.9.4: пульсирует и РАСКАЛЁННОЕ УСТЬЕ (hole), не только купол */
     furnaceRecs.forEach(function (en) {
       if (en.fire) {
         var burning = en.rec.on ? 1 : 0;
@@ -3827,6 +5456,11 @@ window.BrixBuilding = (function () {
           en.body.material.emissiveIntensity +=
             ((burning * (0.5 + Math.sin(performance.now() * 0.008) * 0.14)) -
              en.body.material.emissiveIntensity) * Math.min(1, dt * 5);
+        }
+        if (en.hole && en.hole.material) {
+          en.hole.material.emissiveIntensity +=
+            ((burning * (1.1 + Math.sin(performance.now() * 0.013) * 0.3)) -
+             en.hole.material.emissiveIntensity) * Math.min(1, dt * 5);
         }
       }
     });
@@ -3846,9 +5480,13 @@ window.BrixBuilding = (function () {
     // потом teardown — дом не теряется при выходе в меню
     saveLocal();
     document.removeEventListener('mousemove', menuMouseMove);
+    document.removeEventListener('mousemove', upgMouseMove);   // ✅ v0.9.4
     document.removeEventListener('keydown', padKeyDown);   // ✅ v0.4.10
     if (_onLockChange) document.removeEventListener('pointerlockchange', _onLockChange);
     if (ghost.group && _scene) _scene.remove(ghost.group);
+    closeUpg(true);   /* ✅ v0.9.4 */
+    if (upg.el && upg.el.parentElement) upg.el.parentElement.removeChild(upg.el);
+    upg.el = null; upg.segs = [];
     cellRecs.forEach(function (cell) {
       if (cell.f) destroyEntry(cell.f);
       if (cell.c) destroyEntry(cell.c);
@@ -3870,6 +5508,8 @@ window.BrixBuilding = (function () {
     hpBar.el = null; hpBar.name = null; hpBar.fill = null; hpBar.num = null;
     hpBar.id = null; hpBar.acc = 0;
     _hpRay = null;
+    _upgRay = null;
+    disposePreviewRenderer();   /* ✅ v0.9.4: офскрин-рендер превью */
     _disposables.forEach(function (d) { if (d.dispose) d.dispose(); });
     _disposables.length = 0;
     _mat = null; _geo = null; _scene = null; _camera = null; _terrainMesh = null;
@@ -3895,10 +5535,22 @@ window.BrixBuilding = (function () {
     CURRENT: function () { return current; },
     /* ✅ v0.4.10: дверь/замок/окно */
     interact: interact,                 // F — дверь/замок (gameworld вызывает первой)
+    /* ✅ v0.9.6: ПРОБА без действия «F доступно?» (подсветка кнопки F
+       на тач-экране): aimCheck-луч по дверям/замкам, ничего не открывает */
+    interactAvail: function () {
+      if (!inited) return false;
+      if (pad.open || vault || menu.open || uiBlocked()) return false;
+      if (!window.BrixGame || BrixGame.state.phase !== 'playing') return false;
+      aimCheck(true);
+      return !!(aim.hit && aim.en);
+    },
     /* ✅ v0.4.22: сундук-хранилище */
     chestAim: chestAim,                 // F наведён на сундук — вернуть его id (или null)
     workbenchAim: workbenchAim,         // ✅ v0.9.8: F наведён на верстак
     chestCont: chestCont,               // содержимое сундука ({item: count}) или null
+    /* ✅ v0.10.0 СПАЛЬНЫЕ МЕШКИ: живые точки возрождения для карты смерти
+       (gameworld рисует значки и возрождает по клику) */
+    bagList: bagList,
     setChestCont: setChestCont,         // обновить содержимое (сервер главнее)
     chestLid: chestLid,                 // крышка: 1 открыть, 0 закрыть (анимация в tick)
     /* ✅ v0.4.44: печка + лестница */
@@ -3918,6 +5570,17 @@ window.BrixBuilding = (function () {
     piecesInRadius: piecesInRadius,     // ✅ v0.4.41: детали в радиусе взрыва С4
     bulletBlock: bulletBlock,           // где пуля встречает постройку
     isUiBlocked: isUiBlocked,           // клавиатура замка/перелаз — гасят движение
+    /* ✅ v0.9.4: СИСТЕМА УЛУЧШЕНИЯ (киянка + Z) */
+    holdingHammer: holdingHammer,       // киянка в руках?
+    toggleUpg: toggleUpg,               // Z с киянкой — колесо улучшений (true = обработано)
+    isUpgOpen: function () { return upg.open; },
+    upgClick: upgClick,                 // ЛКМ в колесе — улучшить
+    upgAim: upgAim,                     // прицел на улучшаемую деталь (для подсказки)
+    TIER_INFO: function () { return { TIER_HP: TIER_HP, TIER_NAME: TIER_NAME,
+      UPG_COST: UPG_COST, UPG_PIECES: UPG_PIECES, tierOf: tierOf,
+      upgCostSum: upgCostSum, buildMaxHpTier: buildMaxHpTier }; },
+    applyUpgradeLook: applyUpgradeLook, // пересобрать деталь по уровню (тесты)
+    onBupg: onBupg,                     // сервер прислал bupg
     applyUnl: applyUnl,                 // «какие замки я разгадал» из welcome
     findRec: findRec,
     doorCount: function () { var n = 0; doorEntries.forEach(function () { n++; }); return n; },

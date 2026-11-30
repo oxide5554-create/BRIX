@@ -109,7 +109,19 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
    версии не присылает — и панель на 9 молчит). В консоли при старте
    печатается ПОЛНЫЙ ПУТЬ папки сервера — чтобы admins.json правился
    именно там, где сервер РЕАЛЬНО запущен */
-const SRV_VER = '0.9.0';   /* ✅ v0.9.0 — ГОРОД/ЛОД/ФИКСЫ (ЗАМЕНИТЬ server.js И ПЕРЕЗАПУСТИТЬ):
+const SRV_VER = '0.10.0';   /* ✅ v0.9.4 — СИСТЕМА УЛУЧШЕНИЯ ПОСТРОЕК (киянка+Z,
+                              bupg: уровень/HP постройки синхронизируются и
+                              сохраняются), замок двери с двух сторон, новая
+                              модель печки, коллайдер верстака, звуки сундука.
+   —— v0.9.2 — ФИКС «ИЗУЧАЮ ОДНО — ДРУГОЕ ЗАКРЫВАЕТСЯ»
+   (ЗАМЕНИТЬ server.js И ПЕРЕЗАПУСТИТЬ): автосохранение игрока 'psave'
+   и смерть 'pdeath' перезаписывали запись playerSaves ЦЕЛИКОМ и
+   теряли поле wbres (изучения верстака). Теперь wbres переносится.
+   Изучения хранятся в players.json по BRIX-ID и СТИРАЮТСЯ ВАЙПОМ
+   (playerSaves.clear() в вайпе) — «после вайпа всё с нуля».
+   —— v0.9.1: отказ изучения единым именем 'wbresden' (было
+   'wbresdeny', клиент его не показывал).
+   —— История v0.9.0 — ГОРОД/ЛОД/ФИКСЫ:
    1) ГОРОД «МИРНЫЙ»: ворота ОТКРЫТЫ (створки отъехали, коллайдер
       проёма снят — в город можно войти);
    2) ЧИСТКА ГОРОДА: машины, колёса, бочки, шины, кусты, ящики,
@@ -1043,6 +1055,8 @@ function writeWorldNow() {
          ПЕРЕЖИВАЮТ РЕСТАРТ СЕРВЕРА, как бочки и постройки */
       world: world ? {
         trees: world.trees.map((tr) => ({ w: tr.w, g: tr.g, fd: tr.fd })),
+        /* ✅ v0.10.0: КАКТУСЫ — переживают рестарт (как деревья/руды) */
+        cacti: (world.cacti || []).map((cr) => ({ w: cr.w, g: cr.g })),
         ores: {
           iron: world.ores.iron.slice(),
           sulfur: world.ores.sulfur.slice(),
@@ -1235,6 +1249,14 @@ function loadWorldObjs() {
          Number.isFinite(b.y)) ||
         /* ✅ v0.4.44 ПЕЧКА — свободная постройка, cont/on тоже живут на диске */
         (b.ty === 'fu' && Number.isFinite(b.x) && Number.isFinite(b.z) &&
+         Number.isFinite(b.y)) ||
+        /* ✅ v0.9.4 ВЕРСТАК — тоже свободная постройка (БЫЛ ПРОПУЩЕН
+           в фильтре: верстаки НЕ переживали рестарт сервера!) */
+        (b.ty === 'wb' && Number.isFinite(b.x) && Number.isFinite(b.z) &&
+         Number.isFinite(b.y)) ||
+        /* ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК — свободная постройка (точка
+           возрождения), переживает рестарт */
+        (b.ty === 'sb' && Number.isFinite(b.x) && Number.isFinite(b.z) &&
          Number.isFinite(b.y))
       )) : [];
     /* ✅ v0.4.31 МИГРАЦИЯ ХП: в файлах v4 хп хранилось в старой шкале
@@ -1276,7 +1298,11 @@ function loadWorldObjs() {
           iron: (j.world.ores.iron || []).map((v) => Math.max(0, v | 0)),
           sulfur: (j.world.ores.sulfur || []).map((v) => Math.max(0, v | 0)),
           stone: (j.world.ores.stone || []).map((v) => Math.max(0, v | 0))
-        }
+        },
+        /* ✅ v0.10.0: КАКТУСЫ [{w — остаток ударов, g — сломан}];
+           старый сейв без cacti — просто пусто (инициализирует первый клиент) */
+        cacti: (Array.isArray(j.world.cacti) ? j.world.cacti : [])
+          .map((c) => ({ w: Math.max(0, Number(c.w) || 0), g: c.g ? 1 : 0 }))
       };
     }
     return { cb: j.cb, drops, dropSeq: j.dropSeq || 0, builds, c4, corpses, world,
@@ -1462,9 +1488,9 @@ function c4SrvExplode(c) {
 function c4BoomDamage(bx, by, bz, byId) {
   const hitList = [];
   for (const b of worldObjs.builds) {
-    const wx = (b.ty === 'ch') ? b.x : b.gx * CELL;
-    const wz = (b.ty === 'ch') ? b.z : b.gz * CELL;
-    const wy = (b.ty === 'ch') ? (b.y || 0) : (b.top || 0);
+    const wx = freePieceX(b);
+    const wz = freePieceZ(b);
+    const wy = freePieceY(b);
     const dh = dist2(wx, wz, bx, bz);
     if (dh > 49) continue;                                  // дальше 7 м
     const dy = Math.abs(wy - by);
@@ -1482,9 +1508,9 @@ function c4BoomDamage(bx, by, bz, byId) {
       /* ✅ v0.4.43: обломки — разрушенная деталь распадается на 5×5 кусков
          у ВСЕХ игроков (сд определяет одинаковый разлёт у всех) */
       destroyed.push({
-        x: (b.ty === 'ch') ? b.x : b.gx * CELL,
-        z: (b.ty === 'ch') ? b.z : b.gz * CELL,
-        y: (b.ty === 'ch') ? (b.y || 0) : (b.top || 0),
+        x: freePieceX(b),
+        z: freePieceZ(b),
+        y: freePieceY(b),
         ty: b.ty, sd: Math.floor(Math.random() * 1000000)
       });
       console.log('[c4] взрыв снёс постройку ' + b.id + ' (' + b.ty + ')');
@@ -1814,11 +1840,55 @@ function hasWallLv1(gx, gz) {
    ============================================================ */
 function maxBuildHp(ty) {
   if (ty === 'ch') return 25;
+  /* ✅ v0.10.0: СПАЛЬНЫЙ МЕШОК — хрупкий, 30 хп (сломали — с карты
+     смерти исчезает мгновенно, возродиться нельзя) */
+  if (ty === 'sb') return 30;
   /* ✅ v0.4.44: ЛЕСТНИЦА — 250 хп (просьба игрока), печка — как постройки */
   if (ty === 'ld') return 250;
   /* ✅ v0.9.8: ВЕРСТАК — крепкий станок 250 хп */
   if (ty === 'wb') return 250;
   return (ty === 'f') ? 350 : 300;   // фундамент 350, остальные постройки 300
+}
+
+/* ✅ v0.10.0: мировые координаты СВОБОДНОЙ постройки (сундук/печка/
+   верстак/спальный мешок). Раньше печка и верстак здесь считались
+   сеточными (b.gx === undefined → NaN в проверке дистанции взрыва С4)
+   — заодно исправлено */
+function freePieceX(b) {
+  return (b.ty === 'ch' || b.ty === 'fu' || b.ty === 'wb' || b.ty === 'sb')
+    ? b.x : b.gx * CELL;
+}
+function freePieceZ(b) {
+  return (b.ty === 'ch' || b.ty === 'fu' || b.ty === 'wb' || b.ty === 'sb')
+    ? b.z : b.gz * CELL;
+}
+function freePieceY(b) {
+  return (b.ty === 'ch' || b.ty === 'fu' || b.ty === 'wb' || b.ty === 'sb')
+    ? (b.y || 0) : (b.top || 0);
+}
+
+/* ============================================================
+   ✅ v0.9.4 СИСТЕМА УЛУЧШЕНИЯ ПОСТРОЕК (киянка + Z) — СЕРВЕР:
+   4 уровня СОЛОМА(0) → ДЕРЕВО(1) → КАМЕНЬ(2) → МЕТАЛЛ(3),
+   HP уровня: 100 / 250 / 500 / 800. Сервер хранит tier и hp
+   постройки в world-objs.json (переживает рестарт), рассылает
+   'bupg' всем игрокам и валидирует дистанцию/уровень.
+   РЕСУРСЫ списывает КЛИЕНТ (инвентарь живёт у игрока, как при
+   обычном строительстве) — сервер НЕ проверяет оплату, только
+   корректность перехода уровня и дистанцию.
+   Улучшаются ТОЛЬКО сеточные детали; лестница — до дерева (1).
+   ============================================================ */
+const UPG_PIECES_SRV = { f: 1, w: 1, wi: 1, dw: 1, c: 1, ld: 1 };
+const TIER_HP_SRV = [100, 250, 500, 800];
+/* лестница: камень/металл НЕДОСТУПНЫ (как просил игрок) */
+const TIER_MAX_SRV = { f: 3, w: 3, wi: 3, dw: 3, c: 3, ld: 1 };
+
+/** хп-максимум детали с учётом уровня (v0.9.4). Без tier — старая шкала */
+function maxBuildHpTier(b) {
+  if (b && UPG_PIECES_SRV[b.ty] && b.tier !== undefined && b.tier !== null) {
+    return TIER_HP_SRV[Math.max(0, Math.min(3, b.tier | 0))];
+  }
+  return maxBuildHp(b ? b.ty : '');
 }
 
 /* ============================================================
@@ -1847,12 +1917,24 @@ function publicBuild(b) {
   /* ✅ v0.4.44: уровень детали (2 этаж) — едет только когда 1,
      старые записи/клиенты совместимы (нет lv = этаж 0) */
   if (b.lv === 1) out.lv = 1;
+  /* ✅ v0.9.4 УРОВЕНЬ ПОСТРОЙКИ: сеточным деталям без tier назначается
+     СОЛОМА (0) — новые постройки сразу ставятся соломой и улучшаются
+     киянкой. Старые записи (мир до v0.9.4) тоже становятся соломой,
+     но их НЕ тронем: если hp > 100 (постройка из старой шкалы) — считаем
+     её ДЕРЕВОМ (1), чтобы существующие дома не «просели» */
+  if (UPG_PIECES_SRV[b.ty]) {
+    if (b.tier === undefined || b.tier === null) {
+      b.tier = (b.hp !== undefined && b.hp > TIER_HP_SRV[0] + 0.5) ? 1 : 0;
+    }
+    out.tier = b.tier;
+    if (b.tier > (TIER_MAX_SRV[b.ty] || 3)) b.tier = TIER_MAX_SRV[b.ty] || 3;
+  }
   /* ✅ v0.4.28 ХП ПОСТРОЙКИ: едет во всех снапшотах/bnew, чтобы новые
      игроки и перезашедшие знали остаток. Если записи ещё нет (мир старый) —
-     присваиваем полный запас по типу — он же уйдёт в persistence */
-  if (b.hp === undefined) b.hp = maxBuildHp(b.ty);
+     присваиваем полный запас по типу/уровню — он же уйдёт в persistence */
+  if (b.hp === undefined) b.hp = maxBuildHpTier(b);
   out.hp = b.hp;
-  out.max = maxBuildHp(b.ty);   /* ✅ v0.4.31: максимум едет рядом с хп */
+  out.max = maxBuildHpTier(b);   /* ✅ v0.4.31: максимум едет рядом с хп */
   if (b.ty === 'dr') {
     out.open = b.open ? 1 : 0;
     out.hc = (b.code && String(b.code).length === 4) ? 1 : 0;
@@ -1881,6 +1963,17 @@ function publicBuild(b) {
   if (b.ty === 'wb') {
     out.x = b.x; out.z = b.z; out.y = b.y;
     if (b.rot !== undefined) out.rot = b.rot;
+    out.own = b.own || '';
+  }
+  /* ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК: координаты/поворот + НОРМАЛЬ поверхности
+     (n: [nx, ny, nz]) и режим m (0 — пол/земля, 1 — ПОТОЛОК, мешок
+     перевёрнут). Нормаль нужна, чтобы мешок прилегал к склону и висел
+     на потолке у ВСЕХ игроков одинаково */
+  if (b.ty === 'sb') {
+    out.x = b.x; out.z = b.z; out.y = b.y;
+    if (b.rot !== undefined) out.rot = b.rot;
+    if (Array.isArray(b.n) && b.n.length === 3) out.n = b.n;
+    if (b.m) out.m = 1;
     out.own = b.own || '';
   }
   return out;
@@ -2587,6 +2680,15 @@ function initWorld(meta) {
         world.ores[ty] = meta.ores[ty].map(function (v) { return Math.max(0, v | 0); });
       }
     });
+    /* ✅ v0.10.0: кактусы — старый сейв без них или другая расстановка */
+    if (!Array.isArray(world.cacti) ||
+        world.cacti.length !== (meta.cacti || []).length) {
+      console.log('[mp] сейв кактусов (' + (world.cacti ? world.cacti.length : 'нет') +
+        ') НЕ совпадает с картой (' + (meta.cacti || []).length + ') — свежая расстановка');
+      world.cacti = (meta.cacti || []).map(function (c) {
+        return { w: Math.max(0, c.w | 0), g: 0 };
+      });
+    }
     return true;   // мир уже есть (с диска или от другого клиента)
   }
   world = {
@@ -2597,11 +2699,16 @@ function initWorld(meta) {
       iron: meta.ores.iron.map(function (v) { return Math.max(0, v | 0); }),
       sulfur: meta.ores.sulfur.map(function (v) { return Math.max(0, v | 0); }),
       stone: meta.ores.stone.map(function (v) { return Math.max(0, v | 0); })
-    }
+    },
+    /* ✅ v0.10.0 КАКТУСЫ: [{w — остаток ударов, g — сломан}], как у руд */
+    cacti: (Array.isArray(meta.cacti) ? meta.cacti : []).map(function (c) {
+      return { w: Math.max(0, c.w | 0), g: 0 };
+    })
   };
   console.log('[mp] мир принят: деревьев ' + world.trees.length +
     ', жилы iron/sulfur/stone: ' + world.ores.iron.length + '/' +
-    world.ores.sulfur.length + '/' + world.ores.stone.length);
+    world.ores.sulfur.length + '/' + world.ores.stone.length +
+    ', кактусов ' + world.cacti.length);
   return true;
 }
 
@@ -2634,6 +2741,28 @@ function applyHit(p, msg) {
       out.fd = rec.fd;
     } else { out.d = 0; }
     return out;
+  }
+  /* ✅ v0.10.0 КАКТУСЫ: удар — остаток ударов уменьшается (клиент —
+     верхняя граница, как у дерева), d=1 «сломан» доверяем и разослали
+     всем (у бьющего кактус уже спрятан — повтор отсечётся по state) */
+  if (msg.k === 'cactus') {
+    const carr = world.cacti || (world.cacti = []);
+    const cidx = msg.i | 0;
+    const crec = carr[cidx];
+    if (!crec || crec.g) return null;
+    const cy = Math.max(1, Math.min(8, msg.y | 0));
+    const ccl = (msg.l !== undefined && msg.l !== null)
+      ? Math.max(0, msg.l | 0) : crec.w - cy;
+    const cl3 = Math.max(0, Math.min(crec.w - cy, ccl));
+    crec.w = cl3;
+    markDirty();
+    const cout = { t: 'hit', k: 'cactus', i: cidx, l: cl3, by: p.id };
+    if (cl3 <= 0 || msg.d === 1) {
+      crec.w = 0;
+      crec.g = 1;
+      cout.d = 1;
+    } else { cout.d = 0; }
+    return cout;
   }
   // руда
   const arr = world.ores[msg.ty];
@@ -2803,6 +2932,8 @@ server.on('upgrade', (req, sock) => {
           players: rosterFor().filter(function (r) { return r.id !== p.id; }),
           world: world ? {
             trees: world.trees.map(function (tr) { return { w: tr.w, g: tr.g, fd: tr.fd }; }),
+            /* ✅ v0.10.0: КАКТУСЫ — остатки/сломанные (как деревья) */
+            cacti: (world.cacti || []).map(function (cr) { return { w: cr.w, g: cr.g }; }),
             ores: {
               iron: world.ores.iron.slice(),
               sulfur: world.ores.sulfur.slice(),
@@ -3013,14 +3144,14 @@ server.on('upgrade', (req, sock) => {
           const b = worldObjs.builds.find((x) => x.id === String(msg.id || ''));
           if (!b) break;
           if (!p.state) break;
-          const wx = (b.ty === 'ch') ? b.x : b.gx * CELL;
-          const wz = (b.ty === 'ch') ? b.z : b.gz * CELL;
+          const wx = freePieceX(b);
+          const wz = freePieceZ(b);
           if (dist2(p.state.x, p.state.z, wx, wz) > 36) break;   // дальше 6 м
           const bdmg = BUILD_DMG[String(msg.tool || '')] || 0;
           if (!bdmg) break;                                      // не инструмент
           /* ✅ v0.4.31: урон ДРОБНЫЙ (0.2/0.25/0.5/1/3 за удар) — «1 хп
              за 5/4/2/3 удара». Округление до 0.001: копится точно */
-          b.hp = Math.round(((b.hp === undefined ? maxBuildHp(b.ty) : b.hp) - bdmg) * 1000) / 1000;
+          b.hp = Math.round(((b.hp === undefined ? maxBuildHpTier(b) : b.hp) - bdmg) * 1000) / 1000;
           if (b.hp <= 0) {
             worldObjs.builds.splice(worldObjs.builds.indexOf(b), 1);
             /* ✅ v0.4.31: сломанное уходит И ИЗ ИНДЕКСОВ сервера — клетка/
@@ -3035,12 +3166,40 @@ server.on('upgrade', (req, sock) => {
             console.log('[objs] ' + p.name + ' сломал постройку ' + b.id +
               ' (' + b.ty + ') — brem ушёл ВСЕМ, клетка/край освобождены');
           } else {
-            broadcast({ t: 'bhp', id: b.id, hp: b.hp, max: maxBuildHp(b.ty) }, null);
+            broadcast({ t: 'bhp', id: b.id, hp: b.hp, max: maxBuildHpTier(b) }, null);
             /* ✅ v0.4.31: при «1 хп за 5 ударов» writeWorldNow на КАЖДЫЙ
                удар давал бы тысячу записей файла подряд — теперь хп
                пишется дебаунсом 0.8 с (markDirty) + страховка 20 с */
             markDirty();
           }
+          break;
+        }
+        /* ✅ v0.9.4 УЛУЧШЕНИЕ ПОСТРОЙКИ (киянка + Z): клиент уже списал
+           себе ресурсы (инвентарь у игрока, как при строительстве).
+           Сервер валидирует дистанцию (≤6 м) и переход уровня (только
+           ВВЕРХ, лестница — не выше дерева), ставит tier и ПОЛНОЕ ХП
+           уровня, рассылает 'bupg' ВСЕМ и ПИШЕТ НА ДИСК — уровень
+           и хп переживают перезаход и рестарт сервера */
+        case 'bupg': {
+          const ub = worldObjs.builds.find((x) => x.id === String(msg.id || ''));
+          if (!ub || !UPG_PIECES_SRV[ub.ty]) break;
+          const upos = p.state || null;
+          const ucx = (ub.gx | 0) * CELL, ucz = (ub.gz | 0) * CELL;
+          if (upos && dist2(upos.x, upos.z, ucx, ucz) > 36) break;   // >6 м
+          const toT = Math.round(Number(msg.tier) | 0);
+          const curT = (ub.tier === undefined || ub.tier === null)
+            ? (ub.hp !== undefined && ub.hp > TIER_HP_SRV[0] + 0.5 ? 1 : 0)
+            : (ub.tier | 0);
+          const maxT = (TIER_MAX_SRV[ub.ty] !== undefined) ? TIER_MAX_SRV[ub.ty] : 3;
+          if (!(toT > curT) || toT > maxT || toT > 3) break;
+          ub.tier = toT;
+          ub.hp = TIER_HP_SRV[toT];
+          broadcast({ t: 'bupg', id: ub.id, tier: ub.tier, hp: ub.hp,
+            max: TIER_HP_SRV[toT], by: p.id }, null);
+          markDirty();
+          writeWorldNow();
+          console.log('[build] ' + p.name + ' УЛУЧШИЛ ' + ub.id + ' (' + ub.ty +
+            ') до уровня ' + toT + ' (хп ' + ub.hp + ')');
           break;
         }
         /* ✅ v0.3.6: подбор дропа — проверяем дистанцию по ПОСЛЕДНЕЙ
@@ -3326,15 +3485,67 @@ server.on('upgrade', (req, sock) => {
             ' (' + wbRec.x.toFixed(1) + ', ' + wbRec.z.toFixed(1) + ')');
           break;
         }
+        /* ============================================================
+           ✅ v0.10.0 СПАЛЬНЫЙ МЕШОК — точка возрождения (как в Rust).
+           Синхронизация как у сундуков/верстаков: 'sbplace' → bnew ВСЕМ +
+           world-objs.json (переживает рестарт). Сломан (bhit→brem) —
+           исчезает с карты смерти у всех мгновенно. Ставится на землю,
+           фундамент и даже на ПОТОЛОК (m=1, нормаль вниз — «инверсия
+           гравитации»), прилегает к склону по нормали n
+           ============================================================ */
+        case 'sbplace': {
+          if (!p.state) break;
+          const sbx = Number(msg.x), sbz = Number(msg.z), sby = Number(msg.y);
+          if (!Number.isFinite(sbx) || !Number.isFinite(sbz) || !Number.isFinite(sby) ||
+              Math.abs(sbx) > 5000 || Math.abs(sbz) > 5000 || sby < -50 || sby > 500) break;
+          if (dist2(p.state.x, p.state.z, sbx, sbz) > 36) break;   // дальше 6 м — не верим
+          if (inNoBuildZoneSrv(sbx, sbz)) {
+            p.send({ t: 'bdeny', tid: msg.tid, why: 'zone' });
+            break;
+          }
+          let clashS = false;
+          worldObjs.builds.forEach((b) => {
+            if (b.ty !== 'sb') return;
+            const dx = b.x - sbx, dz = b.z - sbz;
+            if (dx * dx + dz * dz < 1.44) clashS = true;   // ближе 1.2 м — мешок в мешке
+          });
+          if (clashS) { p.send({ t: 'bdeny', tid: msg.tid, why: 'clash' }); break; }
+          /* нормаль поверхности: пол/земля — (0,1,0) со склоном,
+             потолок — (0,-1,0). Клиент присылает готовую, сервер только
+             нормализует и режет до 2 знаков */
+          let sn = null;
+          if (Array.isArray(msg.n) && msg.n.length === 3) {
+            const nl = Math.sqrt(msg.n[0] * msg.n[0] + msg.n[1] * msg.n[1] + msg.n[2] * msg.n[2]);
+            if (nl > 0.001) {
+              sn = msg.n.map((v) => Math.round((Number(v) / nl) * 100) / 100);
+            }
+          }
+          const sbRec = { id: 'b' + (++buildSeq), ty: 'sb',
+            x: Math.round(sbx * 100) / 100, z: Math.round(sbz * 100) / 100,
+            y: Math.round(sby * 100) / 100,
+            rot: Math.round((Number(msg.rot) || 0) * 100) / 100,
+            n: sn || [0, 1, 0],
+            m: msg.m ? 1 : 0,
+            by: p.name, at: Date.now(), own: p.aid || ('n:' + p.name) };
+          worldObjs.builds.push(sbRec);
+          broadcast({ t: 'bnew', pid: p.id, b: publicBuild(sbRec) }, null);
+          markDirty();
+          console.log('[objs] ' + p.name + ' поставил СПАЛЬНЫЙ МЕШОК ' + sbRec.id +
+            ' (' + sbRec.x.toFixed(1) + ', ' + sbRec.z.toFixed(1) + ', ' +
+            (sbRec.m ? 'на потолке' : 'на полу') + ')');
+          break;
+        }
         /* ✅ v0.9.8 ИЗУЧЕНИЕ на верстаке: клиент потратил металлолом и
            просит записать предмет в изученные. Сервер хранит список в
            players.json по BRIX-ID (wbres: [id...]) — переживает выход,
            валидирует id по списку верстака и не принимает дубли */
         case 'wbres': {
-          if (!p.aid) { p.send({ t: 'wbresdeny', id: msg.id, why: 'aid' }); break; }
+          /* ✅ v0.9.9: раньше отказ ехал как 'wbresdeny', а клиент слушал
+             'wbresden' — игрок не видел отказ. Имя единое: 'wbresden' */
+          if (!p.aid) { p.send({ t: 'wbresden', id: msg.id, why: 'aid' }); break; }
           const rid = String(msg.id || '');
           if (!WB_RESEARCH_IDS.has(rid)) {
-            p.send({ t: 'wbresdeny', id: rid, why: 'unknown' });
+            p.send({ t: 'wbresden', id: rid, why: 'unknown' });
             break;
           }
           let recW = playerSaves.get(p.aid);
@@ -3827,6 +4038,13 @@ server.on('upgrade', (req, sock) => {
             mag: Math.max(0, Math.min(999, Math.floor(Number(it && it.mag) || 0))),
             sk: (it && it.sk) ? String(it.sk).slice(0, 24) : undefined
           })).filter((it) => it.id) : [];
+          /* ✅ v0.9.2 ФИКС «ИЗУЧАЮ ОДНО — ДРУГОЕ СНОВА ЗАКРЫВАЕТСЯ»:
+             psave ПЕРЕЗАПИСЫВАЛ запись playerSaves ЦЕЛИКОМ и поле wbres
+             (изучения верстака) ТЕРЯЛОСЬ. Следующее изучение создавало
+             список заново (с одним предметом), клиент заменял им свой
+             список — и предыдущее изученное «снова закрывалось».
+             Теперь прежние wbres переносятся в новую запись */
+          const prevS = playerSaves.get(p.aid) || null;
           playerSaves.set(p.aid, {
             x: Math.round(sx * 100) / 100, y: Math.round(Math.max(-50, Math.min(500, sy)) * 100) / 100,
             z: Math.round(sz * 100) / 100,
@@ -3836,7 +4054,8 @@ server.on('upgrade', (req, sock) => {
             inv: inv, at: Date.now(),
             /* ✅ v0.5.22: xp/уровень игрока живут НА СЕРВЕРЕ (этого реалма) */
             xp: Math.max(0, Math.floor(Number(p.xp) || 0)),
-            lvl: Math.max(1, Math.min(250, Math.floor(Number(p.lvl) || 1)))
+            lvl: Math.max(1, Math.min(250, Math.floor(Number(p.lvl) || 1))),
+            wbres: (prevS && Array.isArray(prevS.wbres)) ? prevS.wbres.slice() : []
           });
           touchSocial(p, true);   // ✅ v0.4.62: реестр — «был в сети только что»
           markPlayersDirty();
@@ -3882,10 +4101,14 @@ server.on('upgrade', (req, sock) => {
                из сохранения уходит только позиция/инвентарь (вещи в трупе),
                а ОПЫТ И УРОВЕНЬ остаются — прогресс переживает смерть */
             if (p.aid) {
+              /* ✅ v0.9.2: и здесь переносим wbres — раньше pdeath тоже
+                 пересоздавал запись и стирал изучения верстака */
+              const prevD = playerSaves.get(p.aid) || null;
               playerSaves.set(p.aid, {
                 xp: Math.max(0, Math.floor(Number(p.xp) || 0)),
                 lvl: Math.max(1, Math.min(250, Math.floor(Number(p.lvl) || 1))),
-                at: Date.now()
+                at: Date.now(),
+                wbres: (prevD && Array.isArray(prevD.wbres)) ? prevD.wbres.slice() : []
               });
               markPlayersDirty();
               console.log('[players] ' + p.name + ' умер — вещи в трупе, опыт сохранён (' +
@@ -4086,7 +4309,8 @@ server.on('upgrade', (req, sock) => {
               const cell2 = buildCell.get(key2);
               if (cell2 && cell2.f) continue;           // сервер уже знает
               const rec2 = { id: 'b' + (++buildSeq), ty: 'f', gx: gx2, gz: gz2,
-                top: top2, by: by2, at: now2 };
+                top: top2, by: by2, at: now2,
+                tier: Math.max(0, Math.min(3, Number(raw.tier) | 0)) };   /* ✅ v0.9.4 */
               worldObjs.builds.push(rec2);
               if (!buildCell.has(key2)) buildCell.set(key2, {});
               buildCell.get(key2).f = rec2;
@@ -4116,7 +4340,8 @@ server.on('upgrade', (req, sock) => {
                     own: String(raw.own || p.aid || ('n:' + p.name)).slice(0, 32),
                     open: raw.open ? 1 : 0, code: null, unl: {} }
                 : { id: 'b' + (++buildSeq), ty: ty2, gx: ce2.gx, gz: ce2.gz, e: ce2.e,
-                    lv: lv2, top: baseTop2, by: by2, at: now2 };
+                    lv: lv2, top: baseTop2, by: by2, at: now2,
+                    tier: Math.max(0, Math.min(3, Number(raw.tier) | 0)) };   /* ✅ v0.9.4 */
               worldObjs.builds.push(rec3);
               buildEdge.set(ekey2, rec3);
               broadcast({ t: 'bnew', pid: p.id, b: publicBuild(rec3) }, null);
@@ -4132,7 +4357,8 @@ server.on('upgrade', (req, sock) => {
                 if (!hasWallLv1(gx2, gz2)) continue;
                 const rec5 = { id: 'b' + (++buildSeq), ty: 'c', gx: gx2, gz: gz2, lv: 1,
                   top: Math.round((cell4.c.rec.top + CEIL_T + WALL_H) * 100) / 100,
-                  by: by2, at: now2 };
+                  by: by2, at: now2,
+                  tier: Math.max(0, Math.min(3, Number(raw.tier) | 0)) };   /* ✅ v0.9.4 */
                 worldObjs.builds.push(rec5);
                 cell4.c1 = rec5;
                 broadcast({ t: 'bnew', pid: p.id, b: publicBuild(rec5) }, null);
@@ -4143,7 +4369,8 @@ server.on('upgrade', (req, sock) => {
                 if (!hasWallOnCell(gx2, gz2)) continue;
                 const rec4 = { id: 'b' + (++buildSeq), ty: 'c', gx: gx2, gz: gz2,
                   top: Math.round((cell4.f.top + WALL_H) * 100) / 100,
-                  by: by2, at: now2 };
+                  by: by2, at: now2,
+                  tier: Math.max(0, Math.min(3, Number(raw.tier) | 0)) };   /* ✅ v0.9.4 */
                 worldObjs.builds.push(rec4);
                 cell4.c = rec4;
                 broadcast({ t: 'bnew', pid: p.id, b: publicBuild(rec4) }, null);
@@ -4156,7 +4383,8 @@ server.on('upgrade', (req, sock) => {
               if (!cellL2 || !cellL2.f) continue;
               if (cellL2.ld || cellL2.c) continue;
               const recL2 = { id: 'b' + (++buildSeq), ty: 'ld', gx: gx2, gz: gz2,
-                top: cellL2.f.top, by: by2, at: now2 };
+                top: cellL2.f.top, by: by2, at: now2,
+                tier: Math.max(0, Math.min(1, Number(raw.tier) | 0)) };   /* ✅ v0.9.4: лестница — до дерева */
               worldObjs.builds.push(recL2);
               cellL2.ld = recL2;
               broadcast({ t: 'bnew', pid: p.id, b: publicBuild(recL2) }, null);

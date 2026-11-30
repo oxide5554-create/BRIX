@@ -456,12 +456,17 @@ window.BrixGameWorld = (function () {
       // показываем. Раньше F по замку выходил из pointer lock и игра
       // накрывала клавиатуру СТАРЫМ МЕНЮ ПАУЗЫ («Кликните по экрану…»)
       var bUi = !!(window.BrixBuilding && BrixBuilding.isUiBlocked && BrixBuilding.isUiBlocked());
+      /* ✅ v0.9.4 МАГАЗИН БЕЗ ПАУЗЫ (просьба игрока «убрать окно, которое
+         открывается вместе с магазином и дублирует меню по Esc»): при
+         открытом магазине #vendShop exitPointerLock показывал СТАРОЕ меню
+         паузы поверх — теперь магазин в списке «своих» окон, как инвентарь */
+      var shopUi = !!(window.BrixCity && BrixCity.isShopOpen && BrixCity.isShopOpen());
       /* ✅ v0.5.2: Я МЁРТВ — окно паузы НЕ показывать. die() снимает
          захват мыши, pointerlockchange открывал сюда меню как по Esc —
          на арене поверх счётчика «ВОЗРОЖДЕНИЕ» висела пауза. Пока
          игрок мёртв (любой режим) — пауза скрыта */
       pause.classList.toggle('hidden',
-        v || dead || isInvOpen() || isLootOpen() || isMiniOpen() || bUi);
+        v || dead || isInvOpen() || isLootOpen() || isMiniOpen() || bUi || shopUi);
     }
 
     /* ---------- инвентарь, рука с топором, звуки ---------- */
@@ -602,7 +607,9 @@ window.BrixGameWorld = (function () {
         tool === 'rifle' || tool === 'smg' || tool === 'rev3x' ||
         tool === 'mace' || tool === 'c4' || tool === 'plan' || tool === 'torch' ||
         /* ✅ v0.4.46: шприц — руки держат его наготове (модель шприца) */
-        tool === 'syringe' ? tool : null);
+        tool === 'syringe' ||
+        /* ✅ v0.9.4: КИЯНКА — улучшение построек (колесо по Z) */
+        tool === 'hammer' ? tool : null);
       /* ✅ v0.4.60 СКИНЫ — КОСТЮМЫ: обёртка в руках — по СКИНУ слота
          (slot.skin = 'exkimo' → шоколадный «Экскимо» и т.д.), null — обычная */
       try {
@@ -640,6 +647,15 @@ window.BrixGameWorld = (function () {
     BrixSfx.load('stoneHit3', sfxUrl('assets/sfx/stone/stone_hit_3.wav'));
     BrixSfx.load('stoneBreak', sfxUrl('assets/sfx/stone/stone_break.ogg'));
     var stoneHits = ['stoneHit1', 'stoneHit2', 'stoneHit3'];
+    /* ✅ v0.10.0 ФИКС «НЕТ ЗВУКА УДАРА ПО КАМЕННОЙ/ЖЕЛЕЗНОЙ СТЕНЕ»:
+       v0.9.5 играла id 'stoneHit' и 'barrelMetalHit', которые НИГДЕ не
+       загружались (были только stoneHit1..3 и metalHit) — BrixSfx.play
+       молча выходил (if (!buffers[name]) return), и удар по каменной/
+       металлической постройке звучал как рубка дерева (tier 1) или
+       вообще без звука. Регистрируем ОБА id: камень — глухой стук
+       (Stone Hit), железо — звонкий лязг (Metal Hit по бочке) */
+    BrixSfx.load('stoneHit', sfxUrl('assets/sfx/stone/stone_hit_1.wav'));
+    BrixSfx.load('barrelMetalHit', sfxUrl('assets/sfx/boch/metal_hit.wav'));
     // ✅ v0.4.5: звуки револьвера (выстрел с хвостом + перезарядка)
     BrixSfx.load('revShot', sfxUrl('assets/sfx/revolver/shot.wav'));
     BrixSfx.load('revReload', sfxUrl('assets/sfx/revolver/reload.wav'));
@@ -1001,21 +1017,29 @@ window.BrixGameWorld = (function () {
     function chestContLocal(id) {
       return (window.BrixBuilding && BrixBuilding.chestCont(id)) || {};
     }
-    /** F у сундука: открыть крышку (себе + другим) и меню с его содержимым */
+    /** F у сундука: открыть крышку (себе + другим) и меню с его содержимым.
+        ✅ v0.9.4: звук крышки — MetalBox_Open.wav (был «удар дерева» doorMove) */
     function openChest(id) {
       if (window.BrixBuilding) BrixBuilding.chestLid(id, 1);
       if (window.BrixSfx) {
-        try { BrixSfx.play('doorMove', { volume: 0.42, jitter: 0.05 }); } catch (e) {}
+        try { BrixSfx.play('chestOpen', { volume: 0.55, jitter: 0.04 }); } catch (e) {}
       }
       if (BrixNet.sendChestAnim) BrixNet.sendChestAnim(id, 1);
       if (BrixNet.mode === 'server' && BrixNet.serverVer >= 50) {
         // сервер пришлёт chestst — меню откроется с ЕГО содержимым
+        /* ✅ fix v0.9.5 БАГ «СУНДУК НЕЛЬЗЯ ОТКРЫТЬ ПОВТОРНО»: игрок ЯВНО
+           открыл сундук — защита «сам закрыл 5 с назад» снимается, иначе
+           chestst в первые 5 с молчал и меню не открывалось никогда */
+        lastLootClose = { id: null, at: 0 };
         chestAwait = id;
         BrixNet.sendChestOpen(id);
         (function (cid) {
           setTimeout(function () {
             if (cancelled || BrixGame.state.phase !== 'playing') return;
             if (chestAwait === cid) chestAwait = null;
+            /* ✅ v0.9.4 ФИКС «СУНДУК ОТКРЫВАЕТСЯ ОБРАТНО»: если игрок УСПЕЛ
+               закрыть сундук до ответа сервера — НЕ переоткрываем меню */
+            if (lastLootClose.id === cid && Date.now() - lastLootClose.at < 5000) return;
             if (!BrixLootMenu.isOpen() && BrixLootMenu.openId() !== cid) {
               BrixLootMenu.open(cid, chestContLocal(cid), 0, 'chest');
             }
@@ -1319,9 +1343,13 @@ window.BrixGameWorld = (function () {
       if (e.code === 'KeyR') tryReload();
       /* ✅ v0.4.6 СТРОИТЕЛЬСТВО: Z — открыть/закрыть меню выбора детали.
          Работает ТОЛЬКО если план строителя в руках (проверка внутри
-         BrixBuilding.toggleMenu) и не открыты другие меню */
+         BrixBuilding.toggleMenu) и не открыты другие меню.
+         ✅ v0.9.4 КИЯНКА: Z с киянкой открывает КОЛЕСО УЛУЧШЕНИЙ
+         (Дерево/Камень/Металл по постройке под прицелом) */
       if (e.code === 'KeyZ' && !isInvOpen() && !isLootOpen() && window.BrixBuilding) {
-        BrixBuilding.toggleMenu();
+        if (!(BrixBuilding.toggleUpg && BrixBuilding.toggleUpg())) {
+          BrixBuilding.toggleMenu();
+        }
       }
     });
 
@@ -1370,7 +1398,14 @@ window.BrixGameWorld = (function () {
           }
           /* ✅ v0.4.22: крышка сундука закрывается — и у других игроков тоже */
           if (closingId && isChestId(closingId)) {
+            /* ✅ v0.9.4: ЖДЁМ ЭТОТ СУНДУК? — заявка снимается (иначе таймер
+               1200 мс/поздний chestst переоткрывали меню — «баг повторного
+               открытия»). + звук закрытия MetalBox_Close.wav */
+            if (chestAwait === closingId) chestAwait = null;
             if (window.BrixBuilding) BrixBuilding.chestLid(closingId, 0);
+            if (window.BrixSfx) {
+              try { BrixSfx.play('chestClose', { volume: 0.5, jitter: 0.04 }); } catch (eC) {}
+            }
             if (BrixNet.sendChestAnim) BrixNet.sendChestAnim(closingId, 0);
           }
           // ✅ v0.3.9: controls.enabled вернёт сам tick (самовосстановление).
@@ -1411,6 +1446,11 @@ window.BrixGameWorld = (function () {
         if (window.BrixBuilding) BrixBuilding.setChestCont(msg.id, msg.cont);
         if (chestAwait && msg.id === chestAwait) {
           chestAwait = null;
+          /* ✅ v0.9.4 ФИКС «ПОВТОРНОЕ ОТКРЫТИЕ»: игрок уже ЗАКРЫЛ этот
+             сундук сам (быстро взял что нужно) — меню НЕ переоткрываем */
+          if (lastLootClose.id === msg.id && Date.now() - lastLootClose.at < 5000) {
+            return;
+          }
           if (!BrixLootMenu.isOpen() && BrixLootMenu.openId() !== msg.id) {
             BrixLootMenu.open(msg.id, msg.cont || {}, 0, 'chest');
           } else {
@@ -1772,13 +1812,22 @@ window.BrixGameWorld = (function () {
           (56–80 древесины по 2–4 за удар = максимум 40 ударов);
        3) fell уходит на сервер, и сервер ему ДОВЕРЯЕТ (см. server.js). */
     var TREE_MAX_HITS = 45;
-    function hitTree(rec, tool) {
+    function hitTree(rec, tool, hitIsec) {
       if (!rec || rec.state === 'falling' || rec.state === 'fallen' || rec.state === 'gone') return;
       if (rec.woodLeft === undefined || !isFinite(rec.woodLeft)) rec.woodLeft = 64;
       rec.shakeT = 0.35;
       if (rec.state === 'alive') rec.state = 'shake';
       BrixSfx.play('chop1', { volume: 0.9 });
-      var wood = tool === 'ironAxe' ? IRON_AXE_WOOD : STONE_AXE_WOOD;
+      /* ✅ v0.10.0 «КРЕСТИК»: первый удар по дереву — на стволе появляется
+         крестик. Пока крестик стоит, дерево ломается В 2 РАЗА быстрее и
+         даёт В 2 РАЗА больше дерева: норма за удар удваивается (запас
+         56–80 дерево уходит за ~10–20 ударов вместо 28–40). Крестик
+         снимается, когда дерево падает.
+         ✅ v0.10.0a: крестик ставится В ТОЧКУ УДАРА (пересечение луча
+         уходит в world.js — угол вокруг ствола и высота оттуда) */
+      if (decor && decor.addTreeMark) decor.addTreeMark(rec, hitIsec);
+      var marked = !!(rec.mark);
+      var wood = (tool === 'ironAxe' ? IRON_AXE_WOOD : STONE_AXE_WOOD) * (marked ? 2 : 1);
       // не снять больше, чем в дереве осталось
       if (rec.woodLeft < wood) wood = Math.max(rec.woodLeft, 0);
       inventory.addItem('wood', wood);
@@ -1841,6 +1890,47 @@ window.BrixGameWorld = (function () {
       BrixNet.sendHit('ore', rec.type, rec.i, amount, rec.left, broke, 1);
     }
 
+    /* ============================================================
+       ✅ v0.10.0 КАКТУСЫ: удар (любой инструмент и кулак) по мешам
+       Сагуаро — точный рейкаст по геометрии растения (не по круглому
+       коллайдеру, поэтому «ломается точнее»). Запас — удары (6; железные
+       инструменты снимают по 2). При ПОЛНОМ разрушении кактус
+       рассыпается и даёт: МЯКОТЬ КАКТУСА 15 шт. + ТКАНЬ 10 шт.
+       Синхронизация — как у деревьев/руд: hit → сервер (authoritative
+       applyHit k='cactus') → 'hit' всем, состояние в world-objs.json.
+       Звук: чавкающий руб (chop1 пониже), при разрушении хруст мякоти
+       ============================================================ */
+    var CACTUS_FLESH = 15, CACTUS_CLOTH = 10;
+    function hitCactus(rec, tool) {
+      if (!rec || rec.state !== 'alive') return;
+      rec.shakeT = 0.3;
+      rec.state = 'shake';
+      BrixSfx.play('chop1', { volume: 0.8, rate: 0.82, jitter: 0.1 });
+      var dmg = (tool === 'ironAxe' || tool === 'ironPickaxe' || tool === 'mace') ? 2 : 1;
+      if (rec.left < dmg) dmg = Math.max(rec.left, 0);
+      rec.left -= dmg;
+      var broke = 0;
+      if (rec.left <= 0) {
+        decor.hideCactus(rec);
+        broke = 1;
+        /* дроп при полном разрушении: мякоть + ткань */
+        inventory.addItem('cactusFlesh', CACTUS_FLESH);
+        inventory.showPickup('cactusFlesh', CACTUS_FLESH);
+        inventory.addItem('cloth', CACTUS_CLOTH);
+        inventory.showPickup('cloth', CACTUS_CLOTH);
+        /* ✅ v0.10.0a: НЕ звук еды! Раньше здесь играл eatCrunch (звук
+           ПОЕДАНИЯ) — игрок думал, что персонаж «сам съедает» мякоть при
+           добыче. Разрушение кактуса — глухой хруст растения (chop2 ниже),
+           подбор озвучен bagPickup в showPickup */
+        BrixSfx.play('chop2', { volume: 0.75, rate: 0.62 });
+        /* опыт в соло/вкладках (сервер шлёт 'xp' сам) */
+        if (BrixNet.mode !== 'server' && window.BrixRewards) {
+          BrixRewards.gain(10, BrixState.t('rw.src.tree'));
+        }
+      }
+      BrixNet.sendHit('cactus', null, rec.i, dmg, rec.left, broke, 1);
+    }
+
     function hitWithTool() {
       // ✅ v0.4.53 ФАКЕЛ: ОН НЕ БЬЁТ — ТОЛЬКО СВЕТИТ (просьба игрока).
       //    Ни замаха, ни звука, ни кулдауна, ни урона: ЛКМ с факелом
@@ -1894,6 +1984,12 @@ window.BrixGameWorld = (function () {
           if ((tool === 'pickaxe' || tool === 'ironPickaxe') && decor.oreTargets) {
             decor.oreTargets.forEach(function (o) { targets.push(o.mesh); });
           }
+          /* ✅ v0.10.0 КАКТУСЫ: ломаются ЛЮБЫМ инструментом и кулаком —
+             меши Сагуаро всегда в целях (рейкаст по точной геометрии
+             растения, не по круглому коллайдеру — «ломается точнее») */
+          if (decor.cacti && decor.cacti.length && decor.cactusTargets) {
+            decor.cactusTargets.forEach(function (m) { targets.push(m); });
+          }
         }
         if (terrain) targets.push(terrain);
         if (!targets.length) return;
@@ -1943,7 +2039,13 @@ window.BrixGameWorld = (function () {
             if (bhits.length && bhits[0].distance <= TOOL_RANGE) {
               var piece = BrixBuilding.findPiece(bhits[0].object);
               if (piece) {
-                BrixSfx.play('chop1', { volume: 0.6, jitter: 0.08 });
+                /* ✅ v0.9.5 звук по УРОВНЮ постройки: камень — стук камня,
+                   металл — удар по бочке, солома/дерево — chop1 */
+                var _pt = BrixBuilding.pieceInfo(piece.id);
+                var hitTier = (_pt && _pt.tier !== undefined && _pt.tier !== null) ? _pt.tier : 1;
+                BrixSfx.play(hitTier === 3 ? 'barrelMetalHit'
+                  : (hitTier === 2 ? 'stoneHit' : 'chop1'),
+                  { volume: 0.6, jitter: 0.08 });
                 if (BrixNet.mode === 'server') {
                   BrixNet.send({ t: 'bhit', id: piece.id, tool: tool });
                 } else {
@@ -1988,6 +2090,13 @@ window.BrixGameWorld = (function () {
         var hits = raycaster.intersectObjects(targets, false);
         if (hits.length === 0) return;
         var first = hits[0];
+        /* ✅ v0.10.0 КАКТУС: меши Сагуаро проверяем ПЕРВЫМИ (любой
+           инструмент и кулак); instanceId → запись через recList */
+        if (first.object && first.object.userData && first.object.userData.isCactus) {
+          var crec = (first.object.userData.recList || [])[first.instanceId];
+          if (crec) hitCactus(crec, tool);
+          return;
+        }
         if (tool === 'pickaxe' || tool === 'ironPickaxe') {
           var ore = findOreByHit(first.object, first.instanceId);
           if (ore) hitOre(ore, tool);
@@ -1996,7 +2105,7 @@ window.BrixGameWorld = (function () {
           //    (или в землю перед деревом) — дерево не трясётся, древесины нет.
           if (!isTrunkMesh(first.object)) return;
           var rec = findTreeByHit(first.object, first.instanceId);
-          if (rec) hitTree(rec, tool);
+          if (rec) hitTree(rec, tool, first);   // ✅ v0.10.0a: + точка удара для крестика
         }
       }, TOOL_HIT_FRAME * 1000);
     }
@@ -2316,7 +2425,8 @@ window.BrixGameWorld = (function () {
       var dmap = ds.querySelector('#brixDthMap');
       if (dmap) dmap.style.cssText = 'position:absolute;left:50%;top:54%;transform:translate(-50%,-50%);' +
         'width:min(880px,78vw);height:auto;background:#0d1812;border:2px solid #6b5a44;' +
-        'border-radius:4px;box-shadow:0 20px 70px rgba(0,0,0,.7), inset 0 0 90px rgba(0,0,0,.35);';
+        'border-radius:4px;box-shadow:0 20px 70px rgba(0,0,0,.7), inset 0 0 90px rgba(0,0,0,.35);' +
+        'cursor:crosshair;';
       var dbtn = ds.querySelector('.respawn');
       if (dbtn) dbtn.style.cssText = 'min-width:250px;padding:14px 30px;' +
         'font-size:15px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;' +
@@ -2344,6 +2454,36 @@ window.BrixGameWorld = (function () {
         if (BrixNet.mode === 'server') BrixNet.sendRespawn();
         doRespawn(pt || undefined);
       };
+      /* ✅ v0.10.0 КЛИК ПО КАРТЕ СМЕРТИ = ВОЗРОЖДЕНИЕ НА СПАЛЬНОМ МЕШКЕ:
+         клик рядом со значком мешка (радиус ~40 м на карте) — респавн
+         в его точке. Мешок сломан/удалён — значка нет, клик ничего
+         не делает. Синхронизация мешков — как у сундуков (bnew/brem),
+         поэтому с карты мешки исчезают мгновенно */
+      if (dmap) {
+        dmap.addEventListener('click', function (ev) {
+          if (!combatHud.death || combatHud.death.classList.contains('hidden')) return;
+          var bags = (window.BrixBuilding && BrixBuilding.bagList) ? BrixBuilding.bagList() : [];
+          if (!bags.length) return;
+          var rect = dmap.getBoundingClientRect();
+          var px = (ev.clientX - rect.left) / rect.width * dmap.width;
+          var py = (ev.clientY - rect.top) / rect.height * dmap.height;
+          /* та же раскладка, что в drawDeathMap: квадрат карты в центре */
+          var side = Math.min(dmap.width, dmap.height);
+          var offX = (dmap.width - side) / 2;
+          var wx = (px - offX) / side * (2 * MAP_EXT) - MAP_EXT;
+          var wz = py / side * (2 * MAP_EXT) - MAP_EXT;
+          var best = null, bd = 40 * 40;
+          for (var i = 0; i < bags.length; i++) {
+            var dx = bags[i].x - wx, dz = bags[i].z - wz;
+            var d2 = dx * dx + dz * dz;
+            if (d2 < bd) { bd = d2; best = bags[i]; }
+          }
+          if (!best) return;
+          if (window.menuAudio) menuAudio.click();
+          if (BrixNet.mode === 'server') BrixNet.sendRespawn();
+          doRespawn({ x: best.x, z: best.z, yaw: 0, y: best.y });
+        });
+      }
       return combatHud;
     }
 
@@ -2500,6 +2640,34 @@ window.BrixGameWorld = (function () {
           ctx.stroke();
         }
       } catch (e1) {}
+      /* ✅ v0.10.0 СПАЛЬНЫЕ МЕШКИ — янтарные значки на карте: клик по
+         значку = возрождение в этой точке. Сломанный мешок исчезает
+         с карты МГНОВЕННО (bagList отдаёт только живые) */
+      try {
+        var bags = (window.BrixBuilding && BrixBuilding.bagList) ? BrixBuilding.bagList() : [];
+        for (var bi = 0; bi < bags.length; bi++) {
+          var bg = bags[bi];
+          var bx = mx(bg.x), by = mz(bg.z);
+          ctx.save();
+          ctx.translate(bx, by);
+          ctx.fillStyle = '#e0a33c';
+          ctx.strokeStyle = 'rgba(20,14,8,0.85)';
+          ctx.lineWidth = 2;
+          /* спальный мешок: скруглённый «кокон» с подушкой */
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(-11, -7, 22, 14, 7);
+          else ctx.rect(-11, -7, 22, 14);
+          ctx.fill(); ctx.stroke();
+          ctx.fillStyle = 'rgba(20,14,8,0.75)';
+          ctx.beginPath(); ctx.arc(5.5, 0, 2.6, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = 'rgba(255,236,190,0.95)';
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(-9, -4.5, 9, 9, 4);
+          else ctx.rect(-9, -4.5, 9, 9);
+          ctx.fill();
+          ctx.restore();
+        }
+      } catch (eBag) {}
       /* место смерти — красная метка с черепом */
       if (deathPos) {
         var x = mx(deathPos.x), y = mz(deathPos.z);
@@ -2716,6 +2884,12 @@ window.BrixGameWorld = (function () {
          плато (0,0), управление включаем всегда */
       if (custom && custom.x !== undefined) {
         controls.spawnAt(custom.x, custom.z, custom.yaw || 0);
+        /* ✅ v0.10.0: спальный мешок может стоять НА ПОТОЛКЕ (2 этаж) —
+           spawnAt считает высоту от рельефа, поэтому для мешка с явной
+           высотой ставим ноги прямо на его поверхность */
+        if (custom.y !== undefined) {
+          controls.position.y = custom.y + 0.15 + (controls.eyeH || 1.7);
+        }
         controls.enabled = true;
       } else if (spawnPoint) {
         controls.spawnAt(spawnPoint.x, spawnPoint.z, spawnPoint.yaw);
@@ -3933,6 +4107,40 @@ window.BrixGameWorld = (function () {
       }
     }
 
+    /* ============================================================
+       ✅ v0.10.0 МЯКОТЬ КАКТУСА (дроп сломанного кактуса, пустыня):
+       ЛКМ в хотбаре — СЪЕСТЬ: +5 ВОДЫ и +3 ХП. Звук поедания — ТОТ ЖЕ,
+       что у грибов (eat_crunch.ogg, чавкающий/хрустящий). Мякоть
+       расходуется (как тыква/гриб). Без анимации замаха
+       ============================================================ */
+    var CF_HEAL = 3, CF_WATER = 5, CF_CD = 2.5;
+    var cfCd = 0;
+    function useCactusFlesh() {
+      if (cfCd > 0) return;
+      var s = inventory.slots[inventory.activeSlot];
+      if (!s || !s.item || s.item.tool !== 'cactusFlesh') return;
+      if (myHp >= PLAYER_MAX_HP - 0.5 && myWater >= 99.5) {
+        try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
+          ? 'Health and water are already full' : 'ХП и вода уже полные', 3); } catch (eCf) {}
+        return;
+      }
+      cfCd = CF_CD;
+      inventory.removeCount(inventory.activeSlot, 1);   // мякоть съедена
+      /* ✅ звук поедания — как у ГРИБОВ (v0.9.8): хруст eat_crunch.ogg */
+      BrixSfx.play('eatCrunch', { volume: 0.8 });
+      var healed = Math.max(0, Math.min(CF_HEAL, PLAYER_MAX_HP - myHp));
+      setMyHp(myHp + CF_HEAL);
+      addStats(CF_WATER, 0);
+      try { if (window.BrixHud) BrixHud.toast(BrixState.data.lang === 'en'
+        ? '+3 HP · +5 water' : '+3 ХП · +5 воды', 2.5); } catch (eCf2) {}
+      if (BrixNet.mode === 'server') {
+        if (healed > 0) BrixNet.send({ t: 'heal', n: healed });   // сервер подтвердит и разошлёт
+      } else if (BrixNet.mode === 'tabs') {
+        BrixNet.send({ t: 'phit', tid: BrixNet.id, hp: Math.round(myHp),
+          kind: 'heal', by: '' });
+      }
+    }
+
     /** бросок С4 (ЛКМ с блоком в руках): убрать предмет, жест, физика */
     function throwC4() {
       if (c4Cooldown > 0) return;
@@ -4331,6 +4539,11 @@ window.BrixGameWorld = (function () {
           BrixBuilding.menuClick();
           return;
         }
+        /* ✅ v0.9.4: колесо улучшений открыто — ЛКМ подтверждает улучшение */
+        if (window.BrixBuilding && BrixBuilding.isUpgOpen && BrixBuilding.isUpgOpen()) {
+          BrixBuilding.upgClick();
+          return;
+        }
         if (window.BrixBuilding && BrixBuilding.holdingPlan()) {
           BrixBuilding.tryPlace();
           return;
@@ -4349,6 +4562,9 @@ window.BrixGameWorld = (function () {
         /* ✅ v0.8.0: ГРИБ/МУХОМОР в руках — СЪЕСТЬ (+5 ХП +10 еды / −5 ХП +5 еды) */
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'mushroom') { useMushroom('mushroom'); return; }
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'flyAgaric') { useMushroom('flyAgaric'); return; }
+        /* ✅ v0.10.0: МЯКОТЬ КАКТУСА в руках — СЪЕСТЬ (+5 воды +3 ХП,
+           звук хруста как у грибов), кактус расходуется */
+        if (c4Sel && c4Sel.item && c4Sel.item.tool === 'cactusFlesh') { useCactusFlesh(); return; }
         if (c4Sel && c4Sel.item && c4Sel.item.tool === 'c4') { throwC4(); return; }
         if (revSlot() || sgSlot() || rifleSlot() || tpSlot() || rv3xSlot()) tryShoot();
         else hitWithTool();
@@ -4381,6 +4597,10 @@ window.BrixGameWorld = (function () {
       /* ✅ v0.8.0: грибы — двойной тап по слоту на телефоне */
       if (s.item.tool === 'mushroom') { useMushroom('mushroom'); return true; }
       if (s.item.tool === 'flyAgaric') { useMushroom('flyAgaric'); return true; }
+      /* ✅ v0.10.0a: МЯКОТЬ КАКТУСА — «использовать» из панели инвентаря
+         (и двойной тап на телефоне). Раньше мякоти здесь НЕ БЫЛО — еда
+         из рюкзака «не работала»: только ЛКМ в хотбаре ел, из панели нет */
+      if (s.item.tool === 'cactusFlesh') { useCactusFlesh(); return true; }
       return false;
     };
 
@@ -4682,6 +4902,14 @@ window.BrixGameWorld = (function () {
             // вычитаем сами (синхронизация количества дерева между вкладками)
             if (msg.l !== undefined && msg.l !== null) rec.woodLeft = msg.l;
             else if (msg.y !== undefined) rec.woodLeft = Math.max(0, (rec.woodLeft || 0) - msg.y);
+            /* ✅ v0.10.0: у ЧУЖИХ игроков тоже ставится крестик после
+               первого удара — все видят метку (x2 рубка для всех).
+               ✅ v0.10.0a: координат удара в сообщении нет — крестик
+               ставится на «грудной» высоте стороной К НАБЛЮДАТЕЛЮ
+               (горизонтальное направление камера → дерево) */
+            if (decor.addTreeMark) decor.addTreeMark(rec, {
+              dir: [camera.position.x - rec.x, camera.position.z - rec.z]
+            });
             var fell = msg.d !== undefined ? msg.d : (rec.woodLeft <= 0 ? 1 : 0);
             if (fell) {
               rec.state = 'falling';
@@ -4692,6 +4920,22 @@ window.BrixGameWorld = (function () {
             } else {
               rec.shakeT = 0.35;
               if (rec.state === 'alive') rec.state = 'shake';
+            }
+          } else if (msg.k === 'cactus') {
+            /* ✅ v0.10.0 КАКТУСЫ: чужой удар по кактусу — тряска/снап
+               (дроп у бьющего, звук слышен всем рядом) */
+            var crc = decor.cacti && decor.cacti[msg.i];
+            if (!crc || crc.state === 'gone') return;
+            if (msg.l !== undefined && msg.l !== null) crc.left = msg.l;
+            else if (msg.y !== undefined) crc.left = Math.max(0, (crc.left || 0) - msg.y);
+            var cbroke = msg.d !== undefined ? msg.d : (crc.left <= 0 ? 1 : 0);
+            if (cbroke) {
+              decor.hideCactus(crc);
+              /* ✅ v0.10.0a: звук разрушения (НЕ звук еды — см. hitCactus) */
+              BrixSfx.play('chop2', { volume: 0.55, rate: 0.62 });
+            } else {
+              crc.shakeT = 0.3;
+              if (crc.state === 'alive') crc.state = 'shake';
             }
           } else {
             var arr = decor.ores[msg.ty];
@@ -4726,6 +4970,11 @@ window.BrixGameWorld = (function () {
           return {
             trees: decor.trees.map(function (r) {
               return { w: (r.state === 'alive' || r.state === 'shake') ? r.woodLeft : 0 };
+            }),
+            /* ✅ v0.10.0 КАКТУСЫ: запас ударов каждого кактуса —
+               синхронизация и сохранение как у деревьев/руд */
+            cacti: (decor.cacti || []).map(function (r) {
+              return { w: r.state === 'gone' ? 0 : (r.left || 0) };
             }),
             ores: {
               iron: decor.ores.iron.map(function (r) { return r.state === 'alive' ? r.left : 0; }),
@@ -4773,6 +5022,16 @@ window.BrixGameWorld = (function () {
               if (v <= 0 && rec3.state !== 'gone') decor.hideOre(rec3);
             });
           });
+          /* ✅ v0.10.0 КАКТУСЫ: авторитетные остатки из welcome — сломанные
+             кактусы (w=0) прячутся, состояние живёт на сервере */
+          if (worldMsg.cacti && decor.cacti) {
+            worldMsg.cacti.forEach(function (cs, ci) {
+              var cr = decor.cacti[ci];
+              if (!cr) return;
+              cr.left = (cs && cs.w !== undefined) ? cs.w : cr.left;
+              if (cr.left <= 0 && cr.state !== 'gone') decor.hideCactus(cr);
+            });
+          }
         }
 
         /** снимок мира в формате режима вкладок (без сервера) */
@@ -4781,6 +5040,10 @@ window.BrixGameWorld = (function () {
             tr: decor.trees.map(function (r) {
               return { w: r.woodLeft, f: (r.state !== 'alive' && r.state !== 'shake') ? 1 : 0,
                        g: r.state === 'gone' ? 1 : 0, fd: r.fallDir || 1 };
+            }),
+            /* ✅ v0.10.0: кактусы в снимке вкладок (остатки/сломанные) */
+            cac: (decor.cacti || []).map(function (r) {
+              return { w: r.state === 'gone' ? 0 : (r.left || 0) };
             }),
             or: {
               iron: decor.ores.iron.map(function (r) { return r.state === 'alive' ? r.left : 0; }),
@@ -4794,7 +5057,7 @@ window.BrixGameWorld = (function () {
         function applyTabsSnapshot(msg) {
           if (!decor || !msg.tr) return;
           applyWorldState({ trees: msg.tr.map(function (s) { return { w: s.w, g: s.g, fd: s.fd }; }),
-            ores: msg.or });
+            cacti: msg.cac, ores: msg.or });
         }
 
         /* ============================================================
