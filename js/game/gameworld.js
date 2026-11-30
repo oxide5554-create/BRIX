@@ -1818,16 +1818,7 @@ window.BrixGameWorld = (function () {
       rec.shakeT = 0.35;
       if (rec.state === 'alive') rec.state = 'shake';
       BrixSfx.play('chop1', { volume: 0.9 });
-      /* ✅ v0.10.0 «КРЕСТИК»: первый удар по дереву — на стволе появляется
-         крестик. Пока крестик стоит, дерево ломается В 2 РАЗА быстрее и
-         даёт В 2 РАЗА больше дерева: норма за удар удваивается (запас
-         56–80 дерево уходит за ~10–20 ударов вместо 28–40). Крестик
-         снимается, когда дерево падает.
-         ✅ v0.10.0a: крестик ставится В ТОЧКУ УДАРА (пересечение луча
-         уходит в world.js — угол вокруг ствола и высота оттуда) */
-      if (decor && decor.addTreeMark) decor.addTreeMark(rec, hitIsec);
-      var marked = !!(rec.mark);
-      var wood = (tool === 'ironAxe' ? IRON_AXE_WOOD : STONE_AXE_WOOD) * (marked ? 2 : 1);
+      var wood = (tool === 'ironAxe' ? IRON_AXE_WOOD : STONE_AXE_WOOD);
       // не снять больше, чем в дереве осталось
       if (rec.woodLeft < wood) wood = Math.max(rec.woodLeft, 0);
       inventory.addItem('wood', wood);
@@ -4902,14 +4893,6 @@ window.BrixGameWorld = (function () {
             // вычитаем сами (синхронизация количества дерева между вкладками)
             if (msg.l !== undefined && msg.l !== null) rec.woodLeft = msg.l;
             else if (msg.y !== undefined) rec.woodLeft = Math.max(0, (rec.woodLeft || 0) - msg.y);
-            /* ✅ v0.10.0: у ЧУЖИХ игроков тоже ставится крестик после
-               первого удара — все видят метку (x2 рубка для всех).
-               ✅ v0.10.0a: координат удара в сообщении нет — крестик
-               ставится на «грудной» высоте стороной К НАБЛЮДАТЕЛЮ
-               (горизонтальное направление камера → дерево) */
-            if (decor.addTreeMark) decor.addTreeMark(rec, {
-              dir: [camera.position.x - rec.x, camera.position.z - rec.z]
-            });
             var fell = msg.d !== undefined ? msg.d : (rec.woodLeft <= 0 ? 1 : 0);
             if (fell) {
               rec.state = 'falling';

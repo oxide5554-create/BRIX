@@ -873,125 +873,7 @@ window.BrixWorld = (function () {
       treeRecords.push(rec);
     });
 
-    /* ============================================================
-       ✅ v0.10.0 «КРЕСТИК» НА СТВОЛЕ (метка после первого удара топором).
-       ✅ v0.10.0a ПЕРЕДЕЛАНО ПО БАГ-РЕПОРТУ: вместо кольца-«повязки»
-       вокруг ствола (игроки видели «чёрный обруч с двумя полосами»
-       посередине дерева) — ДУГА-«НАКЛЕЙКА» НА КОРКЕ В ТОЧКЕ УДАРА:
-       · открытый цилиндр на СЕКТОР окружности (thetaStart/thetaLength),
-         радиус = радиус ствола +2 см — плотно «лежит» на коре и
-         изгибается вместе с ней (как наклейка на бутылке);
-       · сектор центрируется на угле, куда пришёлся УДАР (мировая точка
-         попадания переводится в локальные координаты инстанса дерева —
-         atan2 даёт угол вокруг ствола, локальная Y — высоту крестика);
-       · текстура крестика ложится на дугу ОДИН раз (не на всю
-         окружность) — крестик читается как «Х», виден со стороны удара;
-       · крестик ходит ВМЕСТЕ с деревом: его матрица = текущая матрица
-         инстанса × локальная (тряска/падение/LOD наследуются)
-       ============================================================ */
     var CACTUS_HITS = 6;          // ✅ v0.10.0: кактус ломается за 6 ударов
-    var _mMark = new THREE.Matrix4();
-    var _mMark2 = new THREE.Matrix4();   // ✅ v0.10.0a: инверсия для перевода точки удара
-    var markTex = null, markMat = null;
-    function markAssets() {
-      if (markMat) return;
-      var c = document.createElement('canvas');
-      c.width = c.height = 256;
-      var g = c.getContext('2d');
-      g.clearRect(0, 0, 256, 256);
-      /* крестик «углём на коре»: светлое пятно соскоба + два неровных
-         тёмных штриха крест-накрест (несколько проходов — рваные края) */
-      g.fillStyle = 'rgba(216,200,172,0.32)';
-      g.beginPath(); g.ellipse(128, 128, 104, 110, 0, 0, Math.PI * 2); g.fill();
-      function stroke(x1, y1, x2, y2, w, col) {
-        g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round';
-        g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
-      }
-      stroke(52, 48, 204, 208, 34, 'rgba(24,16,9,0.5)');
-      stroke(204, 48, 52, 208, 34, 'rgba(24,16,9,0.5)');
-      stroke(56, 52, 200, 204, 22, 'rgba(15,10,5,0.95)');
-      stroke(200, 52, 56, 204, 22, 'rgba(15,10,5,0.95)');
-      stroke(60, 56, 196, 200, 9, 'rgba(58,40,22,0.85)');
-      stroke(196, 56, 60, 200, 9, 'rgba(58,40,22,0.85)');
-      markTex = new THREE.CanvasTexture(c);
-      if (THREE.SRGBColorSpace !== undefined) markTex.colorSpace = THREE.SRGBColorSpace;
-      markMat = new THREE.MeshStandardMaterial({
-        map: markTex, transparent: true, depthWrite: false,
-        roughness: 0.95, metalness: 0,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
-      });
-      decorDisposables.push(markMat, markTex);
-    }
-    var TREE_MARK_H = 1.3;       // высота «по умолчанию» (грудь) — для чужих ударов
-    var TREE_MARK_SIZE = 0.36;   // размер крестика по высоте ствола (м)
-    /** ✅ v0.10.0a поставить крестик В ТОЧКУ УДАРА: дуга-«наклейка» на коре.
-        hit — пересечение луча ({point: {x,y,z}} — мировая точка попадания)
-        или подсказка-направление для ЧУЖИХ ударов ({dir: [dx, dz]}) */
-    function addTreeMark(rec, hit) {
-      if (!rec || rec.mark || rec.state === 'falling' ||
-          rec.state === 'fallen' || rec.state === 'gone') return;
-      markAssets();
-      var insts = treeInstByKind[rec.kind];
-      if (!insts || !insts[0]) return;
-      insts[0].getMatrixAt(rec.gi, _mMark);
-      /* базовый радиус ствола (при масштабе инстанса 1) — те же формулы,
-         что у коллайдера, но БЕЗ запаса; +2 см, чтобы дуга не тонула
-         в коре. Масштаб дерева в матрице инстанса дорастит дугу сам */
-      var baseR = rec.kind === 'pine'
-        ? trunkRadius * kindK.pine
-        : (rec.kind === 'palm' ? 0.3 : 0.34);
-      baseR = Math.max(0.12, baseR);
-      var rL = baseR + 0.02;
-      /* высота и сторона крестика — из ТОЧКИ УДАРА: переводим мировую
-         точку в локальные координаты дерева (матрица инстанса⁻¹) */
-      var yL = TREE_MARK_H;
-      var th = 0;
-      if (hit && hit.point) {
-        _mMark2.copy(_mMark).invert();
-        var e = _mMark2.elements, P = hit.point;
-        var lx = e[0] * P.x + e[4] * P.y + e[8] * P.z + e[12];
-        var ly = e[1] * P.x + e[5] * P.y + e[9] * P.z + e[13];
-        var lz = e[2] * P.x + e[6] * P.y + e[10] * P.z + e[14];
-        th = Math.atan2(lx, lz);
-        if (isFinite(ly)) yL = Math.max(0.4, Math.min(4.2, ly));
-      } else if (hit && hit.dir) {
-        th = Math.atan2(hit.dir[0], hit.dir[1]);
-      }
-      /* дуга: ширина по окружности ≈ высоте (квадратный крестик) */
-      var h = TREE_MARK_SIZE;
-      var arc = Math.min(Math.PI * 0.8, (h / rL) * 1.15);
-      var geo = new THREE.CylinderGeometry(rL, rL, h, 10, 1, true,
-        th - arc / 2, arc);
-      var mark = new THREE.Mesh(geo, markMat);
-      mark.renderOrder = 3;
-      mark.matrixAutoUpdate = false;
-      rec.markL = new THREE.Matrix4().makeTranslation(0, yL, 0);
-      rec.markGeo = geo;
-      scene.add(mark);
-      decorDisposables.push(mark);
-      rec.mark = mark;
-      syncTreeMark(rec);
-    }
-    /** матрица крестика = текущая матрица инстанса дерева × локальная */
-    function syncTreeMark(rec) {
-      if (!rec || !rec.mark) return;
-      var insts = treeInstByKind[rec.kind];
-      if (!insts || !insts[0]) return;
-      insts[0].getMatrixAt(rec.gi, _mMark);
-      rec.mark.matrix.multiplyMatrices(_mMark, rec.markL);
-      rec.mark.matrixWorldNeedsUpdate = true;
-    }
-    /** дерево упало/срублено — крестик больше не нужен */
-    function removeTreeMark(rec) {
-      if (rec && rec.mark) {
-        rec.mark.visible = false;
-        scene.remove(rec.mark);
-        if (rec.markGeo) rec.markGeo.dispose();   // ✅ v0.10.0a: геометрия дуги у каждого дерева своя
-        rec.markGeo = null;
-        rec.mark = null;
-        rec.markL = null;
-      }
-    }
 
     /* ✅ fix v0.9.1 «ДЕРЕВЬЯ НЕ РУБЯТСЯ»: recList у стволовых InstancedMesh
        обязан ссылаться на ИГРОВЫЕ записи (woodLeft/state/gi/i), а не на
@@ -1954,15 +1836,11 @@ window.BrixWorld = (function () {
             var a = Math.sin(rec.shakeT * 50) * 0.03 * Math.max(0, rec.shakeT);
             var m = baseMatrix(rec, rec.m0, a, 'x');
             setTreeMatrix(rec, m);
-            /* ✅ v0.10.0: крестик едет вместе с деревом (матрица инстанса) */
-            if (rec.mark) syncTreeMark(rec);
             dirty = true;
             if (rec.shakeT <= 0) rec.state = 'alive';
           } else if (rec.state === 'falling') {
             // ✅ v0.2.9: дерево падает — ствол уходит с точки, коллайдер off
             if (rec.collider) rec.collider.active = false;
-            /* ✅ v0.10.0: упало — крестик снят (метка только у живого) */
-            removeTreeMark(rec);
             rec.fallT += delta;
             var t = Math.min(rec.fallT / 1.8, 1);
             var az = t * t * (Math.PI / 2) * 0.94 * rec.fallDir;
@@ -2048,8 +1926,6 @@ window.BrixWorld = (function () {
         (rec.meshes || []).forEach(function (im) { im.setMatrixAt(rec.i, m); });
         (rec.meshes || []).forEach(function (im) { im.instanceMatrix.needsUpdate = true; });
       },
-      /* ✅ v0.10.0 КРЕСТИК: поставить метку на дерево (первый удар) */
-      addTreeMark: addTreeMark,
       /* ✅ v0.10.0 КАКТУСЫ: записи (для синхронизации/автотестов) */
       cacti: cactiRecords,
       cactusTargets: cactusTargets,
