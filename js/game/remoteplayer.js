@@ -10,8 +10,7 @@
  *
  *  Анимации — процедурные (каждый кадр считаются углы суставов):
  *   idle (дыхание), run (бег), jump (прыжок),
- *   atk1/atk2 (замах-удар тем, что в руке), maceAtk (v0.4.41 — ОБЫЧНЫЙ
- *   БЫСТРЫЙ взмах булавой, тот же профиль что atk1; в v0.4.40 был долгий).
+ *   atk1/atk2 (замах-удар тем, что в руке).
  *  В руке — НАСТОЯЩАЯ 3Д-МОДЕЛЬ инструмента (GLB: каменный/железный
  *  топор, каменная/железная кирка — те же файлы, что у рук 1-го лица).
  *
@@ -22,9 +21,7 @@ window.BrixRemotePlayer = (function () {
 
   var SWING_DUR = 0.55;      // длительность удара — как в 1-м лице
   // ✅ v0.4.5: длительности боевых анимаций (синхронно с 1-м лицом)
-  // ✅ v0.4.41: у булавы БЫСТРЫЙ взмах (1.0 с — синхронно с кулдауном
-  //    MACE_COOLDOWN в gameworld.js; в v0.4.40 было 1.7 с)
-  var ANIM_DUR = { atk1: 0.55, atk2: 0.55, maceAtk: 1.0, shoot: 0.35, reload: 2.2 };
+  var ANIM_DUR = { atk1: 0.55, atk2: 0.55, shoot: 0.35, reload: 2.2 };
   // ✅ v0.4.19: у дробовика свои тайминги (синхронно с gameworld.js)
   var SG_ANIM = { shoot: 0.9, reload: 2.6 };
   // ✅ v0.4.35: у КАЛАША и ТОМПСОНА свои (синхронно с gameworld.js;
@@ -61,14 +58,6 @@ window.BrixRemotePlayer = (function () {
   // сдвинута в ноль — держится как калаш)
   var TP_REMOTE = {
     rot: { x: -0.08, y: 0.05, z: 0 },
-    pos: { x: 0.02, y: -0.03, z: -0.06 }
-  };
-  // ✅ v0.4.36: разворот РЕВОЛЬВЕРА-КАРАБИНА 3× в кисти. Модель проверена
-  // по вершинам: ствол вдоль X, ДУЛО в -X (у револьвера/дробовика ствол
-  // в +X) — поэтому поворот Y −90° (а не +90°): дуло смотрит вперёд, вверх
-  // +Y, рукоять висит вниз. Ствол длинный — чуть наклонён вниз
-  var RV3X_REMOTE = {
-    rot: { x: -0.10, y: -Math.PI / 2 + 0.05, z: 0 },
     pos: { x: 0.02, y: -0.03, z: -0.06 }
   };
 
@@ -324,21 +313,18 @@ window.BrixRemotePlayer = (function () {
       pickaxe: ['assets/models/stone_pickaxe.glb', 0.55],
       ironPickaxe: ['assets/models/pickaxe.glb', 0.58],
       ironAxe: ['assets/models/iron_axe.glb', 0.58],
-      mace: ['assets/models/mace.glb', 0.92],             // ✅ v0.4.40 булава
       torch: ['assets/models/torch.glb', 0.80],           // ✅ v0.4.53 факел (в руке как топор)
       revolver: ['assets/models/revolver.glb', 0.30],   // ✅ v0.4.5
       shotgun: ['assets/models/shotgun.glb', 0.62],     // ✅ v0.4.19
       rifle: ['assets/models/ak47.glb', 0.72],          // ✅ v0.4.21
-      smg: ['assets/models/thompson.glb', 0.64],        // ✅ v0.4.35 томпсон
-      rev3x: ['assets/models/revolver3x.glb', 0.78]     // ✅ v0.4.36 револьвер-карабин 3×
+      smg: ['assets/models/thompson.glb', 0.64]         // ✅ v0.4.35 томпсон
     };
     var left = Object.keys(defs).length;
     Object.keys(defs).forEach(function (key) {
       var url = window.BrixAsset ? window.BrixAsset(defs[key][0]) : defs[key][0];
       BrixGLB.load(url, function (group, size) {
-        if (key === 'revolver' || key === 'shotgun' || key === 'rifle' || key === 'smg' ||
-            key === 'rev3x') {
-          // револьвер/дробовик/калаш/томпсон/револьвер-карабин НЕ «топор":
+        if (key === 'revolver' || key === 'shotgun' || key === 'rifle' || key === 'smg') {
+          // револьвер/дробовик/калаш/томпсон НЕ «топор":
           // не разворачиваем по длинной оси, просто масштабируем по габаритам —
           // поворот в _applyTool
           var sc = defs[key][1] / Math.max(size.x, size.y, size.z, 1e-6);
@@ -464,17 +450,14 @@ window.BrixRemotePlayer = (function () {
     if (!proto) return;
     var m = proto.clone(true);
     this._applyToolSkin(m, wantSkin, want);   // ✅ v0.4.58: обёртка скина
-    if (want === 'revolver' || want === 'shotgun' || want === 'rifle' || want === 'smg' ||
-        want === 'rev3x') {
+    if (want === 'revolver' || want === 'shotgun' || want === 'rifle' || want === 'smg') {
       // ✅ v0.4.5: револьвер держится СВОЕЙ стороной — ствол вперёд
       // ✅ v0.4.19: дробовик тоже (SG_REMOTE — чуть ниже наклон)
       // ✅ v0.4.21: калаш (RIFLE_REMOTE)
       // ✅ v0.4.35: томпсон (TP_REMOTE — держится как калаш)
-      // ✅ v0.4.36: револьвер-карабин 3× (RV3X_REMOTE — дуло в -X, поворот −90°)
       var RC = want === 'shotgun' ? SG_REMOTE
         : want === 'rifle' ? RIFLE_REMOTE
-        : want === 'smg' ? TP_REMOTE
-        : want === 'rev3x' ? RV3X_REMOTE : REV_REMOTE;
+        : want === 'smg' ? TP_REMOTE : REV_REMOTE;
       m.rotation.set(RC.rot.x, RC.rot.y, RC.rot.z);
       m.position.set(RC.pos.x, RC.pos.y, RC.pos.z);
       this.arms.R.holder.add(m);
@@ -665,7 +648,7 @@ window.BrixRemotePlayer = (function () {
     // удар/выстрел/перезарядка: новая фаза меньше прежней (или сменилась
     // анимация) — перезапуск
     var a = this.tgt.a || 'idle';
-    if (a === 'atk1' || a === 'atk2' || a === 'maceAtk' || a === 'shoot' || a === 'reload') {
+    if (a === 'atk1' || a === 'atk2' || a === 'shoot' || a === 'reload') {
       var dur = animDurFor(a, this.curTool);
       if (a !== this.swingKind || this.tgt.ph < this.lastPh || this.swingT < 0) {
         this.swingKind = a;
@@ -716,13 +699,11 @@ window.BrixRemotePlayer = (function () {
         armB.L = 16 + dip * 40;
         lean = dip * 12;
       } else {
-        // ✅ v0.4.41: у булавы ТЕПЕРЬ ТАКОЙ ЖЕ БЫСТРЫЙ взмах, как atk1
-        //    (долгий замах убран по просьбе игрока)
         // удар: 0..0.4 замах вверх-назад, потом резкий мах вперёд-вниз
         var ph = Math.min(this.swingT / animDurFor(this.swingKind, this.curTool), 1);
         var sw = ph < 0.4 ? ph / 0.4 : 1 - Math.min((ph - 0.4) / 0.35, 1);
         var up = -88 * sw;
-        if (this.swingKind === 'atk1' || this.swingKind === 'maceAtk') {
+        if (this.swingKind === 'atk1') {
           armP.R = 25 + up * 0.9;
           armY.R = -20 - sw * 10;
           armB.R = 32 - sw * 26;
@@ -736,14 +717,12 @@ window.BrixRemotePlayer = (function () {
         armP.L = 12; armB.L = 22;
       }
     } else if (this.curTool === 'revolver' || this.curTool === 'shotgun' ||
-               this.curTool === 'rifle' || this.curTool === 'smg' ||
-               this.curTool === 'rev3x') {
+               this.curTool === 'rifle' || this.curTool === 'smg') {
       // ✅ v0.4.5: С РЕВОЛЬВЕРОМ в руках — готовая стойка (руки вперёд),
       // а не «руки по швам»; бег/прыжок ниже переопределяют
       // ✅ v0.4.19: та же стойка с ДРОБОВИКОМ
       // ✅ v0.4.21: с КАЛАШОМ — обе руки вперёд (левая подхватывает цевьё)
       // ✅ v0.4.35: с ТОМПСОНОМ — та же стойка, что с калашом
-      // ✅ v0.4.36: с РЕВОЛЬВЕРОМ-КАРАБИНОМ — та же готовая стойка
       armP.R = -38; armY.R = -12; armB.R = 20;
       armP.L = -22; armY.L = 12; armB.L = 32;
       if (this.tgt.a === 'run') {
@@ -760,10 +739,8 @@ window.BrixRemotePlayer = (function () {
         /* ✅ v0.4.22: у револьвера/дробовика на бегу оружие ПРИЖАТО К ГРУДИ —
            правая рука согнута сильнее (кисть у груди, ствол вверх-влево);
            левая у револьвера машет свободно (у дробовика она и так опущена —
-           отдельный оверрайд ниже, v0.4.20)
-           ✅ v0.4.36: револьвер-карабин — как дробовик (прижат к груди) */
-        if (this.curTool === 'revolver' || this.curTool === 'shotgun' ||
-            this.curTool === 'rev3x') {
+           отдельный оверрайд ниже, v0.4.20) */
+        if (this.curTool === 'revolver' || this.curTool === 'shotgun') {
           armP.R = 2 + Math.sin(u2) * 8;
           armY.R = -24;
           armB.R = 74;

@@ -55,7 +55,7 @@ window.BrixBuilding = (function () {
   var DECK_LIFT = 1.0;   // верх палубы над самой высокой точкой рельефа клетки
   var POST_R = 0.17;     // «толстая палка»-нога: радиус 17 см
   var WALL_H = 3;        // высота стены
-  var WALL_T = 0.26;     // толщина стены
+  var WALL_T = 0.25;     // толщина стены (wipe day pieceVisual('wall') 1:1)
   var CEIL_T = 0.24;     // толщина потолка
   var STEP_UP = 0.55;    // ступенька, на которую игрок забирается при ходьбе
   var MAX_PLACE_DIST = 9;// дальше — призрак скрыт
@@ -66,7 +66,7 @@ window.BrixBuilding = (function () {
   var WI_Y0 = 0.95;      // низ окна
   var WI_Y1 = 2.10;      // верх окна
   var WI_HALF = 0.45;    // половина ширины окна
-  var DW_HALF = 0.57;    // половина ширины дверного проёма
+  var DW_HALF = 0.6;     // половина ширины дверного проёма (wipe day 'проём': открыг 1.2 м)
   var DW_H = 2.2;        // высота проёма
   var DOOR_OPEN_ANGLE = -1.9; // угол открытой двери (рад)
 
@@ -145,488 +145,267 @@ window.BrixBuilding = (function () {
      4) тёмные стыки + светлая кромка  5) сучки  6) гвозди
      7) грязь/потёртости  8) попиксельный шум
      ============================================================ */
-  function rgb255(r, g, b, k) {
-    k = k === undefined ? 1 : k;
-    return 'rgb(' + Math.min(255, r * k | 0) + ',' + Math.min(255, g * k | 0) + ',' + Math.min(255, b * k | 0) + ')';
+  /* ============================================================
+     ✅ v0.12.0 ТЕКСТУРЫ ПОСТРОЕК — ТОЧНАЯ КОПИЯ WIPE DAY (1:1)
+     Перенесены из wipe-day как есть: helpers (rnd/pick/speckle/
+     canvasTex) и TEX.planks / TEX.twig / TEX.stone / TEX.metal /
+     TEX.sheet (дверь-лист) / TEX.crate (сундук-ящик). Те же размеры
+     (256²/128²), те же цвета, та же логика рисования.
+     ============================================================ */
+  var TAU_WD = Math.PI * 2;
+  function wdRnd(a, b) { return a + (b - a) * Math.random(); }
+  function wdPick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+  /* wipe-day speckle(): n случайных квадратиков-зёрен */
+  function wdSpeckle(g, w, h, n, cols, s0, s1) {
+    for (var i = 0; i < n; i++) {
+      g.fillStyle = cols[i % cols.length];
+      var s = s0 + Math.random() * (s1 - s0);
+      g.fillRect(Math.random() * w, Math.random() * h, s, s);
+    }
   }
-  function woodCanvas(opts) {
-    var S = 512;
-    var c = document.createElement('canvas');
-    c.width = c.height = S;
-    var x = c.getContext('2d');
-    var planks = opts.planks || 8;
-    var vertical = !!opts.vertical;
-    var base = opts.tone || [150, 108, 62];   // тёплое дерево Brixland
-    var ph = S / planks;
-
-    // 1) база: диагональный градиент (объём, не плоский цвет)
-    var gr = x.createLinearGradient(0, 0, vertical ? S : S * 0.4, vertical ? S * 0.4 : S);
-    gr.addColorStop(0, rgb255(base[0], base[1], base[2], 1.1));
-    gr.addColorStop(0.55, rgb255(base[0], base[1], base[2], 1.0));
-    gr.addColorStop(1, rgb255(base[0], base[1], base[2], 0.82));
-    x.fillStyle = gr;
-    x.fillRect(0, 0, S, S);
-
-    // 2) планки: у каждой своя яркость
-    for (var p = 0; p < planks; p++) {
-      var k = 0.88 + Math.random() * 0.26;
-      x.fillStyle = rgb255(base[0], base[1], base[2], k);
-      if (vertical) x.fillRect(p * ph, 0, ph, S); else x.fillRect(0, p * ph, S, ph);
-    }
-
-    // 3) волокна: тёмные и светлые волнистые линии внутри планок
-    for (var p2 = 0; p2 < planks; p2++) {
-      var lines = 12 + (Math.random() * 9 | 0);
-      for (var i = 0; i < lines; i++) {
-        var dark = Math.random() < 0.72;
-        x.strokeStyle = dark ? 'rgba(58,38,20,' + (0.05 + Math.random() * 0.13).toFixed(3) + ')'
-                             : 'rgba(235,208,160,' + (0.04 + Math.random() * 0.09).toFixed(3) + ')';
-        x.lineWidth = 0.8 + Math.random() * 1.7;
-        x.beginPath();
-        var off = (vertical ? p2 * ph : 0) + Math.random() * ph;
-        if (vertical) {
-          x.moveTo(off, 0);
-          for (var s = 1; s <= 8; s++) x.lineTo(off + Math.sin(s * 1.15 + p2 * 2.4) * 2.4, s * S / 8);
-        } else {
-          x.moveTo(0, p2 * ph + Math.random() * ph);
-          for (var s2 = 1; s2 <= 8; s2++) x.lineTo(s2 * S / 8, p2 * ph + Math.random() * ph * 0.9 + ph * 0.05 + Math.sin(s2 * 1.15 + p2 * 2.4) * 2.4);
-        }
-        x.stroke();
-      }
-    }
-
-    // 4) стыки планок: тёмный зазор + светлая кромка снизу (рельеф планки)
-    for (var p3 = 0; p3 <= planks; p3++) {
-      var y3 = p3 * ph;
-      x.fillStyle = 'rgba(28,18,9,0.8)';
-      if (vertical) x.fillRect(y3 - 1, 0, 2.4, S); else x.fillRect(0, y3 - 1, S, 2.4);
-      x.fillStyle = 'rgba(255,228,180,0.13)';
-      if (vertical) x.fillRect(y3 + 1.6, 0, 1.2, S); else x.fillRect(0, y3 + 1.6, S, 1.2);
-    }
-
-    // 5) сучки: тёмные овалы с лучами
-    var nKnots = 4 + (Math.random() * 5 | 0);
-    for (var kk = 0; kk < nKnots; kk++) {
-      var kx = Math.random() * S, ky = Math.random() * S, kr = 3 + Math.random() * 7;
-      var rg = x.createRadialGradient(kx, ky, 0.5, kx, ky, kr);
-      rg.addColorStop(0, 'rgba(50,32,16,0.85)');
-      rg.addColorStop(0.55, 'rgba(72,48,24,0.45)');
-      rg.addColorStop(1, 'rgba(72,48,24,0)');
-      x.fillStyle = rg;
-      x.beginPath(); x.ellipse(kx, ky, kr, kr * 0.62, Math.random() * Math.PI, 0, Math.PI * 2); x.fill();
-    }
-
-    // 6) гвозди: по краям планок, металл с бликом
-    for (var p4 = 1; p4 < planks; p4++) {
-      for (var nn = 0; nn < 3; nn++) {
-        var nx = 40 + Math.random() * (S - 80), ny = p4 * ph + 6;
-        var ng = x.createRadialGradient(nx - 1, ny - 1, 0.3, nx, ny, 3.2);
-        ng.addColorStop(0, 'rgba(220,220,215,0.95)');
-        ng.addColorStop(0.5, 'rgba(110,110,105,0.8)');
-        ng.addColorStop(1, 'rgba(40,40,38,0.55)');
-        x.fillStyle = ng;
-        x.beginPath(); x.arc(nx, ny, 3, 0, Math.PI * 2); x.fill();
-      }
-    }
-
-    // 7) грязь/потёртости: мягкие тёмные и светлые пятна
-    for (var d = 0; d < 26; d++) {
-      var dx2 = Math.random() * S, dy2 = Math.random() * S, dr = 8 + Math.random() * 36;
-      var dg = x.createRadialGradient(dx2, dy2, 1, dx2, dy2, dr);
-      var dark2 = Math.random() < 0.6;
-      dg.addColorStop(0, dark2 ? 'rgba(40,28,14,' + (0.05 + Math.random() * 0.09).toFixed(3) + ')'
-                               : 'rgba(240,220,180,' + (0.04 + Math.random() * 0.07).toFixed(3) + ')');
-      dg.addColorStop(1, 'rgba(0,0,0,0)');
-      x.fillStyle = dg;
-      x.beginPath(); x.arc(dx2, dy2, dr, 0, Math.PI * 2); x.fill();
-    }
-
-    // 8) попиксельный шум — иначе краска выглядит «пластиковой»
-    var img = x.getImageData(0, 0, S, S), dd = img.data;
-    for (var ii = 0; ii < dd.length; ii += 4) {
-      var n2 = (Math.random() * 2 - 1) * 9;
-      dd[ii] += n2; dd[ii + 1] += n2; dd[ii + 2] += n2;
-    }
-    x.putImageData(img, 0, 0);
-    return c;
-  }
-
-  function canvasTex(c) {
+  /* wipe-day canvasTex(w, h, draw, rx, ry) — канвас → повторяемая текстура */
+  function wdTex(w, h, draw, rx, ry) {
+    var c = document.createElement('canvas'); c.width = w; c.height = h;
+    var g = c.getContext('2d'); draw(g, w, h);
     var t = new THREE.CanvasTexture(c);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     if (THREE.SRGBColorSpace !== undefined) t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 8;
+    t.repeat.set(rx || 1, ry || 1); t.anisotropy = 4;
     return t;
   }
+  /* TEX.planks (wipe-day 1:1): 6 досок #7a5634, волокна-безье, стыки
+     #2a1c10, гвозди #3a3a3a, горизонтальная щель на 118-м пикселе */
+  function wdPlanksTex() {
+    return wdTex(256, 256, function (g, w, h) {
+      g.fillStyle = '#7a5634'; g.fillRect(0, 0, w, h);
+      for (var i = 0; i < 6; i++) {
+        var x = i * w / 6, sh = 0.8 + Math.random() * 0.35;
+        g.fillStyle = 'rgb(' + (122 * sh | 0) + ',' + (86 * sh | 0) + ',' + (52 * sh | 0) + ')';
+        g.fillRect(x + 2, 0, w / 6 - 4, h);
+        g.strokeStyle = 'rgba(40,25,12,.35)'; g.lineWidth = 1;
+        for (var k = 0; k < 7; k++) {
+          g.beginPath();
+          var xx = x + 5 + Math.random() * (w / 6 - 10);
+          g.moveTo(xx, 0);
+          g.bezierCurveTo(xx + wdRnd(-4, 4), h * 0.3,
+            xx + wdRnd(-4, 4), h * 0.7, xx + wdRnd(-3, 3), h);
+          g.stroke();
+        }
+        g.fillStyle = '#2a1c10'; g.fillRect(x, 0, 3, h);
+        g.fillStyle = '#3a3a3a';
+        [30, 226].forEach(function (yy) {
+          g.beginPath(); g.arc(x + w / 12, yy, 3, 0, TAU_WD); g.fill();
+        });
+      }
+      g.fillStyle = 'rgba(50,32,18,.8)'; g.fillRect(0, 118, w, 18);
+    });
+  }
+  /* TEX.twig (wipe-day 1:1): 26 СКРЕЩЁННЫХ стеблей со скруглёнными
+     концами (#8b6a40/#77583a/#9c7a4c, толщина 5-9) + рамка-жгут
+     #5c4228 шириной 12. Фон ПРОЗРАЧНЫЙ: с alphaTest 0.5 сквозь
+     хворост видно наружу — ровно как в wipe day */
+  function wdTwigTex() {
+    return wdTex(256, 256, function (g, w, h) {
+      g.clearRect(0, 0, w, h); g.lineCap = 'round';
+      for (var i = 0; i < 26; i++) {
+        g.strokeStyle = wdPick(['#8b6a40', '#77583a', '#9c7a4c']);
+        g.lineWidth = wdRnd(5, 9);
+        g.beginPath();
+        var a = wdRnd(0, TAU_WD), cx = wdRnd(0, w), cy = wdRnd(0, h);
+        g.moveTo(cx - Math.cos(a) * 200, cy - Math.sin(a) * 200);
+        g.lineTo(cx + Math.cos(a) * 200, cy + Math.sin(a) * 200);
+        g.stroke();
+      }
+      g.strokeStyle = '#5c4228'; g.lineWidth = 12;
+      g.strokeRect(6, 6, w - 12, h - 12);
+    });
+  }
+  /* TEX.stone (wipe-day 1:1): 6 рядов блоков #58564f, кладка со сдвигом
+     (чётные ряды уезжают на 30px), швы 3px, 1400 зёрен */
+  function wdStoneTex() {
+    return wdTex(256, 256, function (g, w, h) {
+      g.fillStyle = '#58564f'; g.fillRect(0, 0, w, h);
+      var rows = 6, bh = h / rows;
+      for (var r = 0; r < rows; r++) {
+        var x = (r % 2) * -30;
+        while (x < w) {
+          var bw = wdRnd(50, 80), s = wdRnd(0.85, 1.15);
+          g.fillStyle = 'rgb(' + (128 * s | 0) + ',' + (124 * s | 0) + ',' + (114 * s | 0) + ')';
+          g.fillRect(x + 3, r * bh + 3, bw - 6, bh - 6);
+          x += bw;
+        }
+      }
+      wdSpeckle(g, w, h, 1400, ['rgba(0,0,0,.12)', 'rgba(255,255,255,.08)'], 1, 3);
+    });
+  }
+  /* TEX.metal (wipe-day 1:1): база #5f6468, 4 панели с отбивкой,
+     ряды заклёпок #2d2f31 каждые 24px, 18 ржавых подтёков */
+  function wdMetalTex() {
+    return wdTex(256, 256, function (g, w, h) {
+      g.fillStyle = '#5f6468'; g.fillRect(0, 0, w, h);
+      for (var i = 0; i < 4; i++) {
+        g.fillStyle = 'rgba(' + (wdRnd(80, 110) | 0) + ',' + (wdRnd(85, 110) | 0) + ',' + (wdRnd(90, 115) | 0) + ',1)';
+        g.fillRect((i % 2) * 128 + 3, (i >> 1) * 128 + 3, 122, 122);
+      }
+      g.fillStyle = '#2d2f31';
+      for (var x = 10; x < w; x += 24) {
+        [8, 120, 136, 248].forEach(function (y) {
+          g.beginPath(); g.arc(x, y, 2.5, 0, TAU_WD); g.fill();
+        });
+      }
+      for (var k = 0; k < 18; k++) {
+        g.fillStyle = 'rgba(120,60,25,.35)';
+        g.fillRect(wdRnd(0, w), wdRnd(0, h), wdRnd(2, 6), wdRnd(20, 90));
+      }
+    });
+  }
+  /* TEX.sheet (wipe-day MAT.sheet 1:1): шлифованный лист металла —
+     градиент #8d9296→#6e7377, микрополосы, 3 шва, царапины,
+     8×4 заклёпки с бликом. Дверь из листового металла */
+  function wdSheetTex() {
+    return wdTex(128, 256, function (g, w, h) {
+      var gr = g.createLinearGradient(0, 0, w, h);
+      gr.addColorStop(0, '#8d9296'); gr.addColorStop(1, '#6e7377');
+      g.fillStyle = gr; g.fillRect(0, 0, w, h);
+      g.globalAlpha = 0.08;
+      for (var y = 0; y < h; y += 2) {
+        g.fillStyle = y % 4 ? '#fff' : '#000';
+        g.fillRect(0, y, w, 1);
+      }
+      g.globalAlpha = 1;
+      g.fillStyle = 'rgba(30,32,34,.55)';
+      [62, 128, 194].forEach(function (yy) { g.fillRect(0, yy, w, 3); });
+      g.fillStyle = 'rgba(120,70,40,.25)';
+      for (var k = 0; k < 40; k++) {
+        g.fillRect(Math.random() * w, Math.random() * h,
+          2 + Math.random() * 6, 1 + Math.random() * 3);
+      }
+      [8, 58, 70, 124, 136, 190, 202, 248].forEach(function (yy) {
+        [8, 40, 88, 120].forEach(function (xx) {
+          g.fillStyle = '#4c5054';
+          g.beginPath(); g.arc(xx, yy, 3, 0, TAU_WD); g.fill();
+          g.fillStyle = '#b6babd';
+          g.beginPath(); g.arc(xx - 1, yy - 1, 1.2, 0, TAU_WD); g.fill();
+        });
+      });
+    });
+  }
+  /* TEX.crate (wipe-day 1:1) — сундук-хранилище выглядит как ящик */
+  function wdCrateTex() {
+    return wdTex(128, 128, function (g, w, h) {
+      g.fillStyle = '#8c6a3e'; g.fillRect(0, 0, w, h);
+      for (var y = 0; y < h; y += 32) {
+        g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(0, y, w, 2);
+      }
+      g.strokeStyle = '#4a3520'; g.lineWidth = 8;
+      g.strokeRect(4, 4, w - 8, h - 8);
+      g.beginPath(); g.moveTo(8, 8); g.lineTo(w - 8, h - 8); g.stroke();
+    });
+  }
+  /* wipe-day boxGeo(w, h, d, ts): UV КАЖДОЙ грани масштабируется под
+     реальный размер в метрах (тайл = ts метров, по умолчанию 3) —
+     доски и камни не растягиваются на длинных стенах */
+  function boxGeoWD(w, h, d, ts) {
+    ts = ts || 3;
+    var g = new THREE.BoxGeometry(w, h, d);
+    var uv = g.attributes.uv;
+    var dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+    for (var f = 0; f < 6; f++) {
+      for (var v = 0; v < 4; v++) {
+        var i = f * 4 + v;
+        uv.setXY(i, uv.getX(i) * dims[f][0] / ts, uv.getY(i) * dims[f][1] / ts);
+      }
+    }
+    return g;
+  }
 
-  /* ============================================================
-     ✅ v0.9.4 ТЕКСТУРЫ УРОВНЕЙ ПОСТРОЕК (canvas 512×512):
-     · солома — жёлтые пучки-волокна с перевязками (thatch);
-     · камень — кладка из неровных серых камней с тёмными швами;
-     · металл — тёмные стальные листы с заклёпками и царапинами
-     У каждого уровня СВОЯ геометрическая детализация (см. tierAccent),
-     не только текстура — уровни различимы с первого взгляда
-     ============================================================ */
-  function strawCanvas() {
-    var S = 512;
-    var c = document.createElement('canvas');
-    c.width = c.height = S;
-    var x = c.getContext('2d');
-    x.fillStyle = '#b9983e';
-    x.fillRect(0, 0, S, S);
-    /* пучки соломы: наклонные волокна тёплых оттенков */
-    for (var i = 0; i < 460; i++) {
-      var sx = Math.random() * S, sy = Math.random() * S;
-      var len = 40 + Math.random() * 90, ang = -0.45 + Math.random() * 0.9;
-      var tone = Math.random();
-      x.strokeStyle = tone < 0.5
-        ? 'rgba(' + (176 + Math.random() * 40 | 0) + ',' + (142 + Math.random() * 30 | 0) + ',52,0.85)'
-        : 'rgba(' + (198 + Math.random() * 30 | 0) + ',' + (168 + Math.random() * 24 | 0) + ',88,0.8)';
-      x.lineWidth = 1.6 + Math.random() * 2.6;
-      x.beginPath();
-      x.moveTo(sx, sy);
-      x.lineTo(sx + Math.sin(ang) * len, sy + Math.cos(ang) * len * 0.4);
-      x.stroke();
-    }
-    /* перевязки: тёмные горизонтальные ряды-обвязка */
-    for (var r = 0; r < 5; r++) {
-      var ry = 40 + r * 100 + Math.random() * 12;
-      x.fillStyle = 'rgba(74,56,18,0.55)';
-      x.fillRect(0, ry, S, 9 + Math.random() * 6);
-      x.fillStyle = 'rgba(240,214,140,0.28)';
-      x.fillRect(0, ry - 4, S, 3);
-    }
-    var img = x.getImageData(0, 0, S, S), dd = img.data;
-    for (var ii = 0; ii < dd.length; ii += 4) {
-      var n2 = (Math.random() * 2 - 1) * 10;
-      dd[ii] += n2; dd[ii + 1] += n2; dd[ii + 2] += n2;
-    }
-    x.putImageData(img, 0, 0);
-    return c;
-  }
-  /* ============================================================
-     ✅ v0.10.0 ТЕКСТУРА КАМНЯ — ПОЛНАЯ ЗАМЕНА («детская» кладка с
-     круглыми кирпичиками и блесками убрана). Новая — реалистичная,
-     шероховатая, детализированная:
-     · неровные ВАЛУНЫ неправильной формы (полигоны с рваными краями),
-       у каждого свой оттенок и затенение (свет сверху-слева);
-     · тёмные швы-раствор с тенью по краям валунов;
-     · трещины и сколы, крап зерна (многослойный value-noise);
-     · ОТДЕЛЬНАЯ карта высот (bumpMap) — швы утоплены, поверхность
-       камня бугристая: на свету виден настоящий рельеф, не наклейка
-     ============================================================ */
-  function stoneCanvas() {
-    var S = 512;
-    var c = document.createElement('canvas');
-    c.width = c.height = S;
-    var x = c.getContext('2d');
-    var N = window.BrixNoise;
-    var rnd = N ? null : null;
-    /* детерминированный генератор (текстура одинакова у всех клиентов) */
-    var seed = 20177;
-    function sr() {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      return seed / 0x7fffffff;
-    }
-    function fbm(px, py) {
-      return N ? N.fbm(px * 5.3, py * 5.3, 4) : (sr() * 0.6 + 0.2);
-    }
-    /* 1) раствор: тёмно-серый с неровным тоном */
-    x.fillStyle = '#3d3a36';
-    x.fillRect(0, 0, S, S);
-    (function () {   // шум по раствору
-      var im = x.getImageData(0, 0, S, S), dd = im.data;
-      for (var i = 0; i < dd.length; i += 4) {
-        var v = (sr() - 0.5) * 26 + (fbm((i / 4) % S, Math.floor((i / 4) / S)) - 0.5) * 30;
-        dd[i] += v; dd[i + 1] += v; dd[i + 2] += v * 0.9;
-      }
-      x.putImageData(im, 0, 0);
-    })();
-    /* 2) ВАЛУНЫ: неправильные многоугольники в шахматно-смещённых
-          ячейках; соседние ячейки дают вариативность размера */
-    var rows = 5, cols = 6;
-    for (var r = 0; r < rows; r++) {
-      for (var cc = 0; cc < cols; cc++) {
-        var cw = S / cols, ch = S / rows;
-        var cx = (cc + (r % 2 ? 0.5 : 0.18)) * cw + (sr() - 0.5) * cw * 0.2;
-        var cy = (r + 0.5) * ch + (sr() - 0.5) * ch * 0.2;
-        var rad = Math.min(cw, ch) * (0.40 + sr() * 0.22);
-        var tone = 0.72 + fbm(r * 3.1 + cc * 7.7, cc * 4.3 + r * 9.1) * 0.55;
-        var gR = Math.round(148 * tone), gG = Math.round(143 * tone), gB = Math.round(133 * tone);
-        /* валун: 12 вершин, СИЛЬНО рваный контур (углы сохраним:
-           сглаживание только точечное, без «яиц») */
-        var pts = [];
-        var K = 12;
-        for (var k = 0; k < K; k++) {
-          var ang = k / K * Math.PI * 2 + (sr() - 0.5) * 0.3;
-          var rr = rad * (0.62 + sr() * 0.55);
-          pts.push([cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr * 0.82]);
-        }
-        x.beginPath();
-        x.moveTo(pts[0][0], pts[0][1]);
-        for (var k2 = 1; k2 <= K; k2++) {
-          var p0 = pts[k2 % K], pp = pts[k2 - 1];
-          /* срезанный угол: чуть-чуть скругляем вершину, грань остаётся */
-          x.lineTo(pp[0], pp[1]);
-          x.lineTo((pp[0] + p0[0]) / 2 + (sr() - 0.5) * 3,
-                   (pp[1] + p0[1]) / 2 + (sr() - 0.5) * 3);
-        }
-        x.closePath();
-        /* тень-шов вокруг валуна (тоньше и мягче) */
-        x.strokeStyle = 'rgba(18,15,12,0.8)';
-        x.lineWidth = 5;
-        x.stroke();
-        x.fillStyle = 'rgb(' + gR + ',' + gG + ',' + gB + ')';
-        x.fill();
-        x.save();
-        x.clip();
-        /* объём: свет сверху-слева, тень снизу-справа */
-        var sg = x.createLinearGradient(cx - rad, cy - rad, cx + rad, cy + rad);
-        sg.addColorStop(0, 'rgba(236,232,220,0.30)');
-        sg.addColorStop(0.45, 'rgba(0,0,0,0)');
-        sg.addColorStop(1, 'rgba(20,16,12,0.42)');
-        x.fillStyle = sg;
-        x.fillRect(cx - rad * 1.2, cy - rad * 1.2, rad * 2.4, rad * 2.4);
-        /* крап и пятна (шероховатость) */
-        for (var sp = 0; sp < 260; sp++) {
-          var px = cx + (sr() - 0.5) * rad * 2.1;
-          var py = cy + (sr() - 0.5) * rad * 1.9;
-          var a = 0.05 + sr() * 0.14;
-          x.fillStyle = sr() > 0.5 ? 'rgba(238,232,218,' + a.toFixed(3) + ')'
-                                   : 'rgba(30,26,22,' + a.toFixed(3) + ')';
-          var sz2 = 0.6 + sr() * 1.9;
-          x.fillRect(px, py, sz2, sz2);
-        }
-        /* слоистость: 2–4 горизонтальные тёмные полосы-страты */
-        var strata = 2 + Math.floor(sr() * 3);
-        for (var st = 0; st < strata; st++) {
-          var sy = cy - rad * 0.8 + (st + sr() * 0.6) * (rad * 1.6 / strata);
-          x.fillStyle = 'rgba(28,24,20,' + (0.10 + sr() * 0.14).toFixed(3) + ')';
-          x.fillRect(cx - rad * 1.2, sy, rad * 2.4, 2 + sr() * 4);
-        }
-        /* сколы на кромке: тёмные «зубцы» по краю валуна */
-        for (var chp = 0; chp < 5; chp++) {
-          var ca = sr() * Math.PI * 2;
-          var exx = cx + Math.cos(ca) * rad * 0.72, eyy = cy + Math.sin(ca) * rad * 0.62;
-          x.fillStyle = 'rgba(24,20,16,' + (0.16 + sr() * 0.2).toFixed(3) + ')';
-          x.beginPath();
-          x.ellipse(exx, eyy, 3 + sr() * 7, 2 + sr() * 5, ca, 0, Math.PI * 2);
-          x.fill();
-        }
-        /* трещина на части валунов */
-        if (sr() > 0.62) {
-          x.strokeStyle = 'rgba(24,20,16,0.5)';
-          x.lineWidth = 1.3;
-          x.beginPath();
-          var qx = cx + (sr() - 0.5) * rad, qy = cy - rad * 0.7;
-          x.moveTo(qx, qy);
-          for (var qk = 0; qk < 5; qk++) {
-            qx += (sr() - 0.5) * rad * 0.5;
-            qy += rad * 0.3 * (0.6 + sr() * 0.5);
-            x.lineTo(qx, qy);
-          }
-          x.stroke();
-        }
-        x.restore();
-      }
-    }
-    /* 3) общий тонкий шум-зерно поверх всего */
-    (function () {
-      var im3 = x.getImageData(0, 0, S, S), dd3 = im3.data;
-      for (var j = 0; j < dd3.length; j += 4) {
-        var v3 = (sr() - 0.5) * 14;
-        dd3[j] += v3; dd3[j + 1] += v3; dd3[j + 2] += v3;
-      }
-      x.putImageData(im3, 0, 0);
-    })();
-    return c;
-  }
-  /** ✅ v0.10.0: КАРТА ВЫСОТ камня для bumpMap — швы утоплены (тёмное =
-      низко), поверхность валунов бугристая. Рельеф виден на свету */
-  function stoneBumpCanvas() {
-    var S = 256;
-    var c = document.createElement('canvas');
-    c.width = c.height = S;
-    var x = c.getContext('2d');
-    var seed = 20177;   // ТОТ ЖЕ сид раскладки, что у цвета
-    function sr() {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-      return seed / 0x7fffffff;
-    }
-    x.fillStyle = '#2a2a2a';   // раствор — низко
-    x.fillRect(0, 0, S, S);
-    var rows = 5, cols = 6;
-    for (var r = 0; r < rows; r++) {
-      for (var cc = 0; cc < cols; cc++) {
-        var cw = S / cols, ch = S / rows;
-        var cx = (cc + (r % 2 ? 0.5 : 0.18)) * cw + (sr() - 0.5) * cw * 0.2;
-        var cy = (r + 0.5) * ch + (sr() - 0.5) * ch * 0.2;
-        var rad = Math.min(cw, ch) * (0.40 + sr() * 0.22);
-        var pts = [];
-        var K = 9;
-        for (var k = 0; k < K; k++) {
-          var ang = k / K * Math.PI * 2 + (sr() - 0.5) * 0.22;
-          var rr = rad * (0.78 + sr() * 0.4);
-          pts.push([cx + Math.cos(ang) * rr, cy + Math.sin(ang) * rr * 0.86]);
-        }
-        x.beginPath();
-        x.moveTo(pts[0][0], pts[0][1]);
-        for (var k2 = 1; k2 <= K; k2++) {
-          var p0 = pts[k2 % K], pp = pts[k2 - 1];
-          x.quadraticCurveTo(pp[0], pp[1], (pp[0] + p0[0]) / 2, (pp[1] + p0[1]) / 2);
-        }
-        x.closePath();
-        x.fillStyle = '#c8c8c8';   // камень — высоко
-        x.fill();
-        /* бугристость внутри: пятна светлее/темнее */
-        for (var sp = 0; sp < 120; sp++) {
-          var v = Math.round(150 + (sr() - 0.5) * 90);
-          x.fillStyle = 'rgb(' + v + ',' + v + ',' + v + ')';
-          var px = cx + (sr() - 0.5) * rad * 2, py = cy + (sr() - 0.5) * rad * 1.8;
-          x.fillRect(px, py, 1 + sr() * 2.4, 1 + sr() * 2.4);
-        }
-      }
-    }
-    /* сгладить края швов — bump без «лесенки» */
-    try { x.filter = 'blur(1.5px)'; x.drawImage(c, 0, 0); x.filter = 'none'; } catch (eF) {}
-    return c;
-  }
-  function metalCanvas() {
-    var S = 512;
-    var c = document.createElement('canvas');
-    c.width = c.height = S;
-    var x = c.getContext('2d');
-    var gr = x.createLinearGradient(0, 0, S, S);
-    /* ✅ v0.9.5: металл СВЕТЛЕЕ (просьба игрока — «метал стенка очень тёмная») */
-    gr.addColorStop(0, '#a7aeba');
-    gr.addColorStop(0.5, '#949ba6');
-    gr.addColorStop(1, '#868d99');
-    x.fillStyle = gr;
-    x.fillRect(0, 0, S, S);
-    /* стыки листов */
-    x.strokeStyle = 'rgba(45,50,56,0.9)';
-    x.lineWidth = 5;
-    for (var p = 1; p < 4; p++) {
-      x.beginPath(); x.moveTo(p * S / 4, 0); x.lineTo(p * S / 4, S); x.stroke();
-      x.beginPath(); x.moveTo(0, p * S / 4); x.lineTo(S, p * S / 4); x.stroke();
-    }
-    x.strokeStyle = 'rgba(200,210,220,0.12)';
-    x.lineWidth = 2;
-    for (var p2 = 1; p2 < 4; p2++) {
-      x.beginPath(); x.moveTo(p2 * S / 4 + 4, 0); x.lineTo(p2 * S / 4 + 4, S); x.stroke();
-    }
-    /* царапины */
-    for (var i = 0; i < 240; i++) {
-      x.strokeStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.2)';
-      x.lineWidth = 0.8 + Math.random() * 1.4;
-      var xx = Math.random() * S, yy = Math.random() * S;
-      x.beginPath(); x.moveTo(xx, yy);
-      x.lineTo(xx + (Math.random() * 60 - 30), yy + (Math.random() * 8 - 4));
-      x.stroke();
-    }
-    /* заклёпки по стыкам */
-    for (var p3 = 0; p3 <= 4; p3++) {
-      for (var q = 0; q <= 4; q++) {
-        var rx2 = p3 * S / 4, ry2 = q * S / 4;
-        for (var dx = -1; dx <= 1; dx += 2) {
-          for (var dy = -1; dy <= 1; dy += 2) {
-            var cx2 = rx2 + dx * 14, cy2 = ry2 + dy * 14;
-            var rg = x.createRadialGradient(cx2 - 1, cy2 - 1, 0.4, cx2, cy2, 5);
-            rg.addColorStop(0, 'rgba(215,220,228,0.95)');
-            rg.addColorStop(0.6, 'rgba(90,96,104,0.9)');
-            rg.addColorStop(1, 'rgba(20,22,24,0.6)');
-            x.fillStyle = rg;
-            x.beginPath(); x.arc(cx2, cy2, 4.4, 0, Math.PI * 2); x.fill();
-          }
-        }
-      }
-    }
-    return c;
-  }
 
   /* ---------- материалы/геометрии (общие, создаются в init) ---------- */
   var _mat = null, _geo = null, _disposables = [];
 
   function buildMaterials() {
-    var deckTex = canvasTex(woodCanvas({ planks: 7, tone: [158, 114, 66] }));
-    var wallTex = canvasTex(woodCanvas({ planks: 6, vertical: true, tone: [143, 102, 58] }));
-    var ceilTex = canvasTex(woodCanvas({ planks: 8, tone: [128, 96, 58] }));
-    var postTex = canvasTex(woodCanvas({ planks: 3, vertical: true, tone: [110, 78, 44] }));
-    var leafTex = canvasTex(woodCanvas({ planks: 5, vertical: true, tone: [124, 89, 50] }));
-    var chestTex = canvasTex(woodCanvas({ planks: 5, tone: [121, 86, 50] }));   // ✅ v0.4.22
-    /* ✅ v0.9.4: текстуры уровней — солома/камень/металл */
-    var strawTex = canvasTex(strawCanvas());
-    var stoneTex = canvasTex(stoneCanvas());
-    /* ✅ v0.10.0: bump-карта камня (не sRGB — данные высот) */
-    var stoneBumpTex = new THREE.CanvasTexture(stoneBumpCanvas());
-    stoneBumpTex.wrapS = stoneBumpTex.wrapT = THREE.RepeatWrapping;
-    stoneBumpTex.anisotropy = 8;
-    var metalTex = canvasTex(metalCanvas());
+    /* ============================================================
+       ✅ v0.12.0 МАТЕРИАЛЫ — ТОЧНАЯ КОПИЯ MAT ИЗ WIPE DAY (1:1)
+       wipe-day std(): MeshStandardMaterial { roughness: 0.9, metalness: 0 }
+       Уровни построек = wipe-day GRADES:
+         0 ХВОРОСТ = MAT.twig   (alphaTest 0.5, DoubleSide — сквозь видно)
+         1 ДЕРЕВО  = MAT.planks (обычная std)
+         2 КАМЕНЬ  = MAT.stone  (обычная std)
+         3 МЕТАЛЛ  = MAT.metal  (metalness 0.5, roughness 0.55)
+       ============================================================ */
+    var planksTex = wdPlanksTex();
+    var twigTex = wdTwigTex();
+    var stoneTex = wdStoneTex();
+    var metalTex = wdMetalTex();
+    var sheetTex = wdSheetTex();
+    var crateTex = wdCrateTex();
+    function stdW(o) {
+      return new THREE.MeshStandardMaterial(
+        Object.assign({ roughness: 0.9, metalness: 0 }, o));
+    }
+    var planks = stdW({ map: planksTex });
     _mat = {
-      deck: new THREE.MeshStandardMaterial({ map: deckTex, roughness: 0.88, metalness: 0.02 }),
-      wall: new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.9, metalness: 0.02 }),
-      ceil: new THREE.MeshStandardMaterial({ map: ceilTex, roughness: 0.92, metalness: 0.02 }),
-      post: new THREE.MeshStandardMaterial({ map: postTex, roughness: 0.95, metalness: 0.0 }),
-      beam: new THREE.MeshStandardMaterial({ map: postTex, roughness: 0.95, metalness: 0.0,
-        color: 0xb9a288 }),
-      /* ✅ v0.4.10: дверь, металл замка и лампочки замка */
-      leaf: new THREE.MeshStandardMaterial({ map: leafTex, roughness: 0.85, metalness: 0.02 }),
+      twig: stdW({ map: twigTex, alphaTest: 0.5, side: THREE.DoubleSide }),
+      planks: planks,
+      stone: stdW({ map: stoneTex }),
+      metal: stdW({ map: metalTex, metalness: 0.5, roughness: 0.55 }),
+      /* дверь (wipe-day doorLeaf 1:1): полотно — planks, полосы —
+         IMAT.bark #4e3826, ручки — IMAT.metal #70747a */
+      bark: stdW({ color: 0x4e3826 }),
+      handle: stdW({ color: 0x70747a, metalness: 0.4, roughness: 0.45 }),
+      /* листовой металл (wipe-day MAT.sheet) — накладка замка двери */
+      sheet: stdW({ map: sheetTex, metalness: 0.35, roughness: 0.5 }),
+      /* кодовый замок и лампы — игровая механика BRIX (не трогаем) */
       lock: new THREE.MeshStandardMaterial({ color: 0x45464b, roughness: 0.45, metalness: 0.65 }),
-      lampOn: new THREE.MeshBasicMaterial({ color: 0x46d95c }),   // зелёная — кода нет
-      lampOff: new THREE.MeshBasicMaterial({ color: 0xe23c2a }),  // красная — код есть
-      /* ✅ v0.4.22: сундук — доски, тёмные накладки, железо, латунь */
-      chestWood: new THREE.MeshStandardMaterial({ map: chestTex, roughness: 0.85, metalness: 0.02 }),
+      lampOn: new THREE.MeshBasicMaterial({ color: 0x46d95c }),
+      lampOff: new THREE.MeshBasicMaterial({ color: 0xe23c2a }),
+      /* сундук = деревянный ящик wipe day (TEX.crate) */
+      chestWood: stdW({ map: crateTex }),
       chestDark: new THREE.MeshStandardMaterial({ color: 0x392c1c, roughness: 0.92, metalness: 0.02 }),
       chestIron: new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.5, metalness: 0.6 }),
-      chestBrass: new THREE.MeshStandardMaterial({ color: 0xb08d3f, roughness: 0.42, metalness: 0.65 }),
-      /* ✅ v0.9.4 УРОВНИ ПОСТРОЕК: солома / камень / металл — свои материалы
-         (основной + акцентный для деталей). Дерево — обычные материалы выше */
-      straw: new THREE.MeshStandardMaterial({ map: strawTex, roughness: 0.96, metalness: 0.0 }),
-      /* ✅ v0.10.0: реалистичный камень + bumpMap (швы утоплены,
-         поверхность бугристая), шероховатость выше — матовый, не «пластик» */
-      stone: new THREE.MeshStandardMaterial({ map: stoneTex,
-        bumpMap: stoneBumpTex, bumpScale: 0.38,
-        roughness: 0.97, metalness: 0.0 }),
-      stoneDark: new THREE.MeshStandardMaterial({ color: 0x6e6961, roughness: 0.92, metalness: 0.02 }),
-      metal: new THREE.MeshStandardMaterial({ map: metalTex, roughness: 0.5, metalness: 0.45 }),
-      metalDark: new THREE.MeshStandardMaterial({ color: 0x5f676f, roughness: 0.5, metalness: 0.5 })
+      chestBrass: new THREE.MeshStandardMaterial({ color: 0xb08d3f, roughness: 0.42, metalness: 0.65 })
     };
-    _disposables.push(deckTex, wallTex, ceilTex, postTex, leafTex, chestTex,
-      strawTex, stoneTex, stoneBumpTex, metalTex);
-    /* пара материалов уровня: [основной, акцент]; дерево (1) — дефолт детали */
+    /* легаси-алиасы: старые ссылки получают материал wipe day
+       (деталь в wipe day ОДНОМАТЕРИАЛЬНАЯ — «акцент» = основной) */
+    _mat.deck = planks; _mat.wall = planks; _mat.ceil = planks;
+    _mat.post = planks; _mat.beam = planks; _mat.leaf = planks;
+    _disposables.push(planksTex, twigTex, stoneTex, metalTex, sheetTex, crateTex);
+    /* пара материалов уровня: [основной, «акцент»]. В wipe day у детали
+       ОДИН материал (GRADES[grade].mat) — акцент дублирует основной */
     _mat.tierPair = function (tier, defMain, defAccent) {
-      if (tier === 0) return [this.straw, this.beam];
-      if (tier === 2) return [this.stone, this.stoneDark];
-      if (tier === 3) return [this.metal, this.metalDark];
-      return [defMain || this.wall, defAccent || this.beam];
+      if (tier === 0) return [this.twig, this.twig];
+      if (tier === 2) return [this.stone, this.stone];
+      if (tier === 3) return [this.metal, this.metal];
+      return [defMain || this.planks, defAccent || defMain || this.planks];
     };
     _geo = {
-      deck: new THREE.BoxGeometry(CELL, DECK_T, CELL),
-      wall: new THREE.BoxGeometry(CELL, WALL_H, WALL_T),
-      wbeam: new THREE.BoxGeometry(CELL + 0.05, 0.16, WALL_T + 0.06),
-      ceil: new THREE.BoxGeometry(CELL, CEIL_T, CELL),
-      joist: new THREE.BoxGeometry(CELL, 0.15, 0.2),
-      dbeamX: new THREE.BoxGeometry(CELL + 0.1, 0.1, 0.16),
-      dbeamZ: new THREE.BoxGeometry(0.16, 0.1, CELL + 0.1),
-      post: new THREE.CylinderGeometry(POST_R, POST_R * 1.18, 1, 10),
-      /* ✅ v0.4.10: окно (4 части стены + подоконник/перемычка) */
-      wiBot: new THREE.BoxGeometry(CELL, WI_Y0, WALL_T),
-      wiTop: new THREE.BoxGeometry(CELL, WALL_H - WI_Y1, WALL_T),
-      wiSide: new THREE.BoxGeometry(CELL / 2 - WI_HALF, WI_Y1 - WI_Y0, WALL_T),
-      wiSill: new THREE.BoxGeometry(WI_HALF * 2 + 0.16, 0.1, WALL_T + 0.10),
-      wiLintel: new THREE.BoxGeometry(WI_HALF * 2 + 0.16, 0.1, WALL_T + 0.10),
-      /* ✅ v0.4.10: дверной проём (2 столба + перемычка + наличники) */
-      dwSide: new THREE.BoxGeometry(CELL / 2 - DW_HALF, WALL_H, WALL_T),
-      dwTop: new THREE.BoxGeometry(DW_HALF * 2, WALL_H - DW_H, WALL_T),
-      dwTrimV: new THREE.BoxGeometry(0.12, DW_H + 0.06, WALL_T + 0.09),
-      dwTrimH: new THREE.BoxGeometry(DW_HALF * 2 + 0.20, 0.12, WALL_T + 0.09),
-      /* ✅ v0.4.10: дверь + кодовый замок */
-      doorLeaf: new THREE.BoxGeometry(DW_HALF * 2 - 0.04, DW_H - 0.04, 0.09),
+      /* ✅ v0.12.0 ГЕОМЕТРИЯ — ТОЧНЫЕ ФОРМЫ pieceVisual ИЗ WIPE DAY:
+         фундамент = монолит 3×2.2×3 (утоплен в землю) + плита-крышка
+         3.1×0.12×3.1; стена = голая плита 3×3×0.25 (boxGeo, тайл 3 м);
+         потолок = плита 3×0.24×3 без лагов; проём = 2 столба 0.9 м во
+         всю высоту + перемычка 1.2×0.8; дверь = полотно 1.16×2.16×0.07
+         (тайл 1.4) + 2 полосы + ручки с двух сторон */
+      fBlock: boxGeoWD(CELL, 2.2, CELL, 3),
+      fCap: boxGeoWD(CELL + 0.1, 0.12, CELL + 0.1, 3),
+      wall: boxGeoWD(CELL, WALL_H, WALL_T, 3),
+      wiBot: boxGeoWD(CELL, WI_Y0, WALL_T, 3),
+      wiTop: boxGeoWD(CELL, WALL_H - WI_Y1, WALL_T, 3),
+      wiSide: boxGeoWD(CELL / 2 - WI_HALF, WI_Y1 - WI_Y0, WALL_T, 3),
+      wiSill: boxGeoWD(WI_HALF * 2 + 0.16, 0.1, WALL_T + 0.10, 3),
+      wiLintel: boxGeoWD(WI_HALF * 2 + 0.16, 0.1, WALL_T + 0.10, 3),
+      dwSide: boxGeoWD(CELL / 2 - DW_HALF, WALL_H, WALL_T, 3),
+      dwTop: boxGeoWD(DW_HALF * 2, WALL_H - DW_H, WALL_T, 3),
+      doorLeaf: boxGeoWD(DW_HALF * 2 - 0.04, DW_H - 0.04, 0.07, 1.4),
+      doorStripe: boxGeoWD(DW_HALF * 2 - 0.14, 0.12, 0.09, 1.4),
+      doorHandle: new THREE.BoxGeometry(0.05, 0.05, 0.08),
+      ceil: boxGeoWD(CELL, CEIL_T, CELL, 3),
       lockBox: new THREE.BoxGeometry(0.3, 0.4, 0.12),
-      lockDot: new THREE.BoxGeometry(0.1, 0.1, 0.03),
+      lockDot: new THREE.BoxGeometry(0.1, 0.1, 0.03)
     };
     for (var k in _geo) _disposables.push(_geo[k]);
+    /* легаси-геометрии пока не используются — ниже вычищаем ссылки */
   }
+
 
   /* ============================================================
      СОСТОЯНИЕ
@@ -657,30 +436,30 @@ window.BrixBuilding = (function () {
      id -> запись (ХП-бар прицела, звук, чистка), pieceHp — остаток хп
      ============================================================ */
   var hitGroups = [];         // THREE.Group каждой живой детали
+  /* ✅ v0.12.0 (wipe-day popT/popAge 1:1): «выпрыгивание» новых деталей —
+     пружина масштаба 0.8→1 (с перелётом), как при placePiece в wipe day */
+  var popList = [];           // entries с активной pop-анимацией
   var pieceById = new Map();  // id -> entry { rec, group, ... }
   var pieceHp = new Map();    // id -> остаток хп (сервер шлёт 'bhp', соло — localHit)
   var BUILD_MAX_HP = { f: 350, w: 300, wi: 300, dw: 300, c: 300, dr: 300, ch: 25,
     /* ✅ v0.4.44: лестница 250 хп (просьба игрока), печка — как постройки.
        ✅ v0.9.8: верстак 250 хп (крепкий станок) */
     ld: 250, fu: 300, wb: 250 };
-  /* ✅ v0.4.40 БУЛАВА по постройкам — тот же урон и на сервере
-     (server.js BUILD_DMG.mace).
-     ✅ v0.4.44: булава теперь ПО-НАСТОЯЩЕМУ ломает постройки (просьба
-     игрока) — 30 хп за удар (стена/потолок 300 — 10 ударов, сундук — 1)
+  /* ✅ v0.4.44: булава удалена из игры — её урон по постройкам вырезан.
      ✅ v0.4.41 С4 по постройкам: 400 хп ЗА ВЗРЫВ (каждая постройка в
      радиусе). Только СОЛО/вкладки: в серверном режиме урон считает
      server.js в case 'c4boom' — туда BUILD_DMG.c4 НЕ добавляем, чтобы
      подделанный bhit не ломал стены одним ударом */
-  var BUILD_DMG = { axe: 0.2, pickaxe: 0.25, ironPickaxe: 0.5, ironAxe: 1 / 3, mace: 30,
+  var BUILD_DMG = { axe: 0.2, pickaxe: 0.25, ironPickaxe: 0.5, ironAxe: 1 / 3,
     c4: 400 };
   function buildMaxHp(ty) { return BUILD_MAX_HP[ty] || 300; }
 
   /* ============================================================
      ✅ v0.9.4 СИСТЕМА УЛУЧШЕНИЯ ПОСТРОЕК (киянка + Z):
-     4 уровня — СОЛОМА (0) → ДЕРЕВО (1) → КАМЕНЬ (2) → МЕТАЛЛ (3).
+     4 уровня — ХВОРОСТ (0) → ДЕРЕВО (1) → КАМЕНЬ (2) → МЕТАЛЛ (3).
      Улучшает КИЯНКА (предмет крафта): Z рядом с постройкой — колесо
      «Дерево / Камень / Металл». Можно ПРЫГАТЬ через уровни — тогда
-     списываются ресурсы ВСЕХ промежуточных уровней (солома→металл
+     списываются ресурсы ВСЕХ промежуточных уровней (хворост→металл
      стены = 20 дерева + 25 камня + 40 фрагментов).
      HP по уровням: 100 / 250 / 500 / 800. Лестница — только до дерева
      (камень/металл для неё НЕДОСТУПНЫ, как просил игрок).
@@ -688,12 +467,15 @@ window.BrixBuilding = (function () {
      НЕ улучшаются — у них своя стоимость установки.
      Синхронизация и сохранение: сервер (bupg → bupg всем + диск).
      ============================================================ */
-  var TIER_HP = [100, 250, 500, 800];
+  /* ✅ v0.12.0 ХП УРОВНЕЙ = ТОЧНАЯ копия wipe-day GRADES (1:1):
+     Хворост 10 / Дерево 250 / Камень 500 / Металл 1000
+     (синхронно с TIER_HP_SRV в server.js) */
+  var TIER_HP = [10, 250, 500, 1000];
   var TIER_NAME = [
-    ['СОЛОМА', 'STRAW'], ['ДЕРЕВО', 'WOOD'], ['КАМЕНЬ', 'STONE'], ['МЕТАЛЛ', 'METAL']];
+    ['ХВОРОСТ', 'TWIG'], ['ДЕРЕВО', 'WOOD'], ['КАМЕНЬ', 'STONE'], ['МЕТАЛЛ', 'METAL']];
   /* что улучшается колесом киянки (сеточные детали) */
   var UPG_PIECES = { f: 1, w: 1, wi: 1, dw: 1, c: 1, ld: 1 };
-  /* стоимость УРОВНЯ по деталям: [солома, дерево, камень, металл];
+  /* стоимость УРОВНЯ по деталям: [хворост, дерево, камень, металл];
      null — уровень недоступен (лестница: камень/металл нельзя).
      Солома — стоимость УСТАНОВКИ, остальные — стоимость улучшения НА этот уровень */
   var UPG_COST = {
@@ -724,10 +506,10 @@ window.BrixBuilding = (function () {
     return sum;
   }
   /* ============================================================
-     ✅ v0.9.6 СТОИМОСТЬ УСТАНОВКИ: раньше соломенная деталь ставилась
+     ✅ v0.9.6 СТОИМОСТЬ УСТАНОВКИ: раньше хворостовая деталь ставилась
      БЕСПЛАТНО (дерево не списывалось — баг), а сундук/печка/верстак/
      дверь вообще не имели цены. Теперь ЛКМ с планом СПИСЫВАЕТ ресурсы:
-     сеточные детали — ставка соломенного уровня из UPG_COST[ty][0]
+     сеточные детали — ставка хворостового уровня из UPG_COST[ty][0]
      (фундамент 25 дерева, стена/окно/проём 15, потолок 10, лестница 20),
      разовые предметы — своя цена (как в Rust):
      сундук 25 дерева, печка 50 камня, дверь 15 дерева + 5 фрагментов,
@@ -743,7 +525,7 @@ window.BrixBuilding = (function () {
     /* ✅ v0.10.0: спальный мешок — из ТКАНИ (дроп сломанных кактусов) */
     sb: { cloth: 30 }                    // спальный мешок: 30 ткани
   };
-  /* цена установки детали (сеточные — соломенная ставка, разовые — своя) */
+  /* цена установки детали (сеточные — хворостовая ставка, разовые — своя) */
   function installCost(ty) {
     if (UPG_PIECES[ty]) return UPG_COST[ty] && UPG_COST[ty][0];
     return INSTALL_COST[ty] || null;
@@ -848,33 +630,22 @@ window.BrixBuilding = (function () {
   /* ✅ v0.9.5: декорации уровней УБРАНЫ (просьба игрока — «лишние
      квадраты/линии») — уровни различаются ТОЛЬКО материалом-текстурой */
 
-  /** фундамент: палуба + рамка + 4 ТОЛСТЫЕ НОГИ (длина — по рельефу угла)
-      ✅ v0.9.4: материалы по уровню (rec.tier) + деталировка уровня */
+  /** фундамент — ТОЧНАЯ копия wipe-day pieceVisual('foundation'):
+      монолит 3×2.2×3 (утоплен в землю) + плита-крышка 3.1×0.12×3.1.
+      ✅ v0.12.0: ноги/рамка убраны — в wipe day фундамент цельный блок */
   function buildFoundationGroup(rec) {
     var tier = tierOf(rec);
-    var pair = _mat.tierPair(tier, _mat.deck, _mat.beam);
+    var pair = _mat.tierPair(tier, _mat.planks);
     var g = new THREE.Group();
-    var deck = shadow(new THREE.Mesh(_geo.deck, pair[0]));
-    deck.position.y = -DECK_T / 2;
+    /* монолит: y от -2.2 до 0 (как wipe day add(3, 2.2, 3, 0, -1.1, 0)) */
+    var deck = shadow(new THREE.Mesh(_geo.fBlock, pair[0]));
+    deck.position.y = -1.1;
     deck.userData.bcell = key(rec.gx, rec.gz);
     g.add(deck);
-
-    // рамка по периметру — палуба не «плоская доска»
-    var b1 = shadow(new THREE.Mesh(_geo.dbeamX, pair[1])); b1.position.set(0, -0.06, CELL / 2 - 0.08); g.add(b1);
-    var b2 = shadow(new THREE.Mesh(_geo.dbeamX, pair[1])); b2.position.set(0, -0.06, -(CELL / 2 - 0.08)); g.add(b2);
-    var b3 = shadow(new THREE.Mesh(_geo.dbeamZ, pair[1])); b3.position.set(CELL / 2 - 0.08, -0.06, 0); g.add(b3);
-    var b4 = shadow(new THREE.Mesh(_geo.dbeamZ, pair[1])); b4.position.set(-(CELL / 2 - 0.08), -0.06, 0); g.add(b4);
-
-    // 4 толстые ноги: нижний конец зарыт в землю на 0.45 м ниже рельефа угла
-    var offs = [[-1.26, -1.26], [1.26, -1.26], [1.26, 1.26], [-1.26, 1.26]];
-    for (var i = 0; i < offs.length; i++) {
-      var th = _groundY(rec.gx * CELL + offs[i][0], rec.gz * CELL + offs[i][1]);
-      var len = Math.max(0.2, rec.top - (th - 0.45));
-      var post = shadow(new THREE.Mesh(_geo.post, pair[1]));
-      post.scale.y = len;
-      post.position.set(offs[i][0], -len / 2 + 0.02, offs[i][1]);
-      g.add(post);
-    }
+    /* крышка-лип: y от -0.12 до 0 (add(3.1, 0.12, 3.1, 0, -0.06, 0)) */
+    var cap = shadow(new THREE.Mesh(_geo.fCap, pair[0]));
+    cap.position.y = -0.06;
+    g.add(cap);
     g.position.set(rec.gx * CELL, rec.top, rec.gz * CELL);
     return { group: g, deck: deck };
   }
@@ -890,17 +661,15 @@ window.BrixBuilding = (function () {
     else { g.position.set(X0 - half, rec.top, Z0); g.rotation.y = Math.PI / 2; }
   }
 
-  /** стена: плита + горизонтальная балка (✅ v0.9.4: материалы по уровню) */
+  /** стена — ТОЧНАЯ копия wipe-day pieceVisual('wall'): голая плита
+      3×3×0.25 (boxGeo, тайл 3 м). Балки не существует */
   function buildWallGroup(rec) {
     var tier = tierOf(rec);
-    var pair = _mat.tierPair(tier, _mat.wall, _mat.beam);
+    var pair = _mat.tierPair(tier, _mat.planks);
     var g = new THREE.Group();
     var slab = shadow(new THREE.Mesh(_geo.wall, pair[0]));
     slab.position.y = WALL_H / 2;
     g.add(slab);
-    var beam = shadow(new THREE.Mesh(_geo.wbeam, pair[1]));
-    beam.position.y = WALL_H * 0.48;
-    g.add(beam);
     placeEdge(g, rec);
     return { group: g, slab: slab };
   }
@@ -910,7 +679,7 @@ window.BrixBuilding = (function () {
       ✅ v0.9.4: материалы по уровню */
   function buildWindowGroup(rec) {
     var tier = tierOf(rec);
-    var pair = _mat.tierPair(tier, _mat.wall, _mat.beam);
+    var pair = _mat.tierPair(tier, _mat.planks);
     var g = new THREE.Group();
     var parts = [];
     function part(geo, x, y, mat) {
@@ -924,18 +693,21 @@ window.BrixBuilding = (function () {
     part(_geo.wiTop, 0, WI_Y1 + (WALL_H - WI_Y1) / 2);    // над окном
     part(_geo.wiSide, -(CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);   // слева
     part(_geo.wiSide, (CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);    // справа
-    part(_geo.wiSill, 0, WI_Y0, pair[1]);                 // подоконник
-    part(_geo.wiLintel, 0, WI_Y1, pair[1]);               // перемычка
+    /* wipe day деталь ОДНОМАТЕРИАЛЬНАЯ — подоконник и перемычка из
+       того же материала уровня (акцентных балок в wipe day нет) */
+    part(_geo.wiSill, 0, WI_Y0, pair[0]);                 // подоконник
+    part(_geo.wiLintel, 0, WI_Y1, pair[0]);               // перемычка
     placeEdge(g, rec);
     return { group: g, slab: parts[0], solids: parts.slice(1) };
   }
 
-  /** ✅ v0.4.10 ДВЕРНОЙ ПРОЁМ: 2 столба + перемычка + наличники.
-      Проём 1.14×2.2 м — свободно проходит игрок, позже — дверь
-      ✅ v0.9.4: материалы по уровню */
+  /** ✅ v0.12.0 ДВЕРНОЙ ПРОЁМ — ТОЧНАЯ копия wipe-day pieceVisual('проём'):
+      2 столба 0.9 м во всю высоту (3 м) + перемычка 1.2×0.8 (низ на 2.2).
+      Проём 1.2×2.2 м — свободно проходит игрок, позже — дверь.
+      Наличников в wipe day НЕТ */
   function buildDoorwayGroup(rec) {
     var tier = tierOf(rec);
-    var pair = _mat.tierPair(tier, _mat.wall, _mat.beam);
+    var pair = _mat.tierPair(tier, _mat.planks);
     var g = new THREE.Group();
     var parts = [];
     function part(geo, x, y, mat) {
@@ -947,9 +719,6 @@ window.BrixBuilding = (function () {
     part(_geo.dwSide, -(CELL / 2 + DW_HALF) / 2, WALL_H / 2);   // столб слева
     part(_geo.dwSide, (CELL / 2 + DW_HALF) / 2, WALL_H / 2);    // столб справа
     part(_geo.dwTop, 0, DW_H + (WALL_H - DW_H) / 2);            // перемычка
-    part(_geo.dwTrimV, -(DW_HALF + 0.06), DW_H / 2, pair[1]);   // наличник слева
-    part(_geo.dwTrimV, DW_HALF + 0.06, DW_H / 2, pair[1]);      // наличник справа
-    part(_geo.dwTrimH, 0, DW_H + 0.06, pair[1]);                // наличник сверху
     placeEdge(g, rec);
     return { group: g, slab: parts[0], solids: parts.slice(1) };
   }
@@ -974,12 +743,16 @@ window.BrixBuilding = (function () {
 
   /** ✅ v0.4.10 ДВЕРЬ: рама (= проём) + полотно на петле + КОДОВЫЙ ЗАМК
       с лампочкой (зелёная — кода нет, красная — есть). Полотно вращается
-      вокруг левой петли (leafPivot) — анимация открытия в tick() */
+      вокруг левой петли (leafPivot) — анимация открытия в tick()
+      ✅ v0.12.0 ПОЛОТНО — ТОЧНАЯ копия wipe-day doorLeaf('деревянная'):
+      доски (boxGeo тайл 1.4), 2 тёмные полосы-корота (y 0.4 и h-0.4),
+      железные ручки с двух сторон (y 1.05). Рама — столбы+перемычка,
+      наличников нет */
   function buildDoorGroup(rec) {
     var g = new THREE.Group();
     var parts = [];
     function part(geo, x, y, mat) {
-      var m = shadow(new THREE.Mesh(geo, mat || _mat.wall));
+      var m = shadow(new THREE.Mesh(geo, mat || _mat.planks));
       m.position.set(x, y, 0);
       m.userData.bid = rec.id;
       g.add(m); parts.push(m);
@@ -988,16 +761,32 @@ window.BrixBuilding = (function () {
     part(_geo.dwSide, -(CELL / 2 + DW_HALF) / 2, WALL_H / 2);
     part(_geo.dwSide, (CELL / 2 + DW_HALF) / 2, WALL_H / 2);
     part(_geo.dwTop, 0, DW_H + (WALL_H - DW_H) / 2);
-    part(_geo.dwTrimV, -(DW_HALF + 0.06), DW_H / 2, _mat.beam);
-    part(_geo.dwTrimV, DW_HALF + 0.06, DW_H / 2, _mat.beam);
-    part(_geo.dwTrimH, 0, DW_H + 0.06, _mat.beam);
     // полотно на петле (левый край проёма); вращается целиком при открытии
     var pivot = new THREE.Group();
     pivot.position.set(-DW_HALF + 0.02, 0, 0);
-    var leaf = shadow(new THREE.Mesh(_geo.doorLeaf, _mat.leaf));
+    var leaf = shadow(new THREE.Mesh(_geo.doorLeaf, _mat.planks));
     leaf.position.set(DW_HALF - 0.02, DW_H / 2, 0);
     leaf.userData.bid = rec.id;
     pivot.add(leaf);
+    /* ✅ v0.12.0 (wipe-day doorLeaf 1:1): 2 полосы IMAT.bark и ручки
+       IMAT.metal с ОБЕИХ сторон полотна */
+    var leafCx = DW_HALF - 0.02, leafW = DW_HALF * 2 - 0.04;
+    var st1 = shadow(new THREE.Mesh(_geo.doorStripe, _mat.bark));
+    st1.position.set(leafCx, 0.4, 0);
+    st1.userData.bid = rec.id;
+    pivot.add(st1);
+    var st2 = shadow(new THREE.Mesh(_geo.doorStripe, _mat.bark));
+    st2.position.set(leafCx, DW_H - 0.4, 0);
+    st2.userData.bid = rec.id;
+    pivot.add(st2);
+    var hdl1 = shadow(new THREE.Mesh(_geo.doorHandle, _mat.handle));
+    hdl1.position.set(leafCx + leafW / 2 - 0.15, 1.05, 0.07);
+    hdl1.userData.bid = rec.id;
+    pivot.add(hdl1);
+    var hdl2 = shadow(new THREE.Mesh(_geo.doorHandle, _mat.handle));
+    hdl2.position.set(leafCx + leafW / 2 - 0.15, 1.05, -0.07);
+    hdl2.userData.bid = rec.id;
+    pivot.add(hdl2);
     // кодовый замок на полотне (у края открывания, торчит наружу)
     var lock = shadow(new THREE.Mesh(_geo.lockBox, _mat.lock));
     lock.position.set(DW_HALF - 0.16, 1.42, 0.1);
@@ -1041,17 +830,15 @@ window.BrixBuilding = (function () {
       lock2: lock2, dot2: dot2, lockHit2: lockHit2 };
   }
 
-  /** потолок: плита + 2 лага снизу (видны из комнаты). Ноль — НИЗ плиты
-      ✅ v0.9.4: материалы по уровню */
+  /** потолок — ТОЧНАЯ копия wipe-day pieceVisual('floor'): голая плита
+      3×0.24×3, лагов снизу НЕТ. Ноль — НИЗ плиты */
   function buildCeilingGroup(rec) {
     var tier = tierOf(rec);
-    var pair = _mat.tierPair(tier, _mat.ceil, _mat.beam);
+    var pair = _mat.tierPair(tier, _mat.planks);
     var g = new THREE.Group();
     var slab = shadow(new THREE.Mesh(_geo.ceil, pair[0]));
     slab.position.y = CEIL_T / 2;
     g.add(slab);
-    var j1 = shadow(new THREE.Mesh(_geo.joist, pair[1])); j1.position.set(0, -0.075, 0.75); g.add(j1);
-    var j2 = shadow(new THREE.Mesh(_geo.joist, pair[1])); j2.position.set(0, -0.075, -0.75); g.add(j2);
     g.position.set(rec.gx * CELL, rec.top, rec.gz * CELL);
     return { group: g, slab: slab };
   }
@@ -1740,7 +1527,7 @@ window.BrixBuilding = (function () {
       if (cell[slot]) {
         if (cell[slot].rec.id === b.id) {
           /* ✅ v0.9.5: эхо/снимок несёт УРОВЕНЬ и ХП — принять; тир сменился —
-             перестроить вид (солома/дерево/камень/металл) */
+             перестроить вид (хворост/дерево/камень/металл) */
           var tCh0 = false;
           if (b.tier !== undefined && cell[slot].rec.tier !== b.tier) {
             cell[slot].rec.tier = b.tier;
@@ -1769,7 +1556,7 @@ window.BrixBuilding = (function () {
         }
         if (slot === 'f') fTop.set(cellKey, b.top);
         /* ✅ v0.9.5: серверный рекорд несёт tier/hp — принять; тир сменился
-           (локальная была соломой, сервер прислал дерево/камень/металл) —
+           (локальная была хворостом, сервер прислал дерево/камень/металл) —
            ПЕРЕСТРОИТЬ вид детали */
         var tCh = false;
         if (b.tier !== undefined && cell[slot].rec.tier !== b.tier) {
@@ -1853,6 +1640,16 @@ window.BrixBuilding = (function () {
     }
     _scene.add(entry.group);
     rebuildAux();
+
+    /* ✅ v0.12.0 (wipe-day placePiece 1:1): деталь «выпрыгивает» —
+       масштаб 0.8 и пружиной к 1 (popT 0.6). Только при живой установке
+       (не при загрузке снапшота — opts.silent) */
+    if (!opts.silent) {
+      entry.group.scale.setScalar(0.8);
+      entry.popT = 0.6;
+      entry.popAge = 0;
+      popList.push(entry);
+    }
 
     /* ✅ v0.4.28: деталь в реестре ломания — луч удара, всплывающее ХП, чистка */
     entry.group.traverse(function (o) {
@@ -2883,7 +2680,7 @@ window.BrixBuilding = (function () {
     delete pendingPlace[msg.tid];
     removeRecord(p.rec);
     /* ✅ v0.9.6: сервер отказал — возвращаем списанную стоимость установки
-       (соломенная деталь/сундук/печка/верстак/дверь) */
+       (хворостовая деталь/сундук/печка/верстак/дверь) */
     refundCost(p.cost);
     // ✅ v0.4.10: если новая деталь ЗАМЕНИЛА старую (стена→окно и т.п.) —
     // при отказе сервера возвращаем старую на место
@@ -2951,7 +2748,7 @@ window.BrixBuilding = (function () {
     if (window.BrixGame.state.phase !== 'playing') return;
     var tid = 'T' + Math.random().toString(36).slice(2, 9);
     var rec = { id: 'L' + (++localSeq), ty: plan.ty,
-      /* ✅ v0.9.5: сеточные детали сразу СОЛОМА (tier 0, хп 100) — вид и
+      /* ✅ v0.9.5: сеточные детали сразу ХВОРОСТ (tier 0, хп 10) — вид и
          ХП-бар верные СРАЗУ, до эха сервера (было «дерево 100/350») */
       tier: UPG_PIECES[plan.ty] ? 0 : undefined,
       hp: UPG_PIECES[plan.ty] ? TIER_HP[0] : undefined,
@@ -3011,11 +2808,13 @@ window.BrixBuilding = (function () {
   var center2 = null;
 
   function ghostMats() {
+    /* ✅ v0.12.0 — точные цвета призрака из wipe day (ghostMat/ghostBad):
+       зелёный 0x5fbf6a и красный 0xd04a3a, opacity 0.35 */
     return {
-      ok: new THREE.MeshBasicMaterial({ color: 0x8fd07a, transparent: true,
-        opacity: 0.42, depthWrite: false }),
-      bad: new THREE.MeshBasicMaterial({ color: 0xe05a4a, transparent: true,
-        opacity: 0.42, depthWrite: false })
+      ok: new THREE.MeshBasicMaterial({ color: 0x5fbf6a, transparent: true,
+        opacity: 0.35, depthWrite: false }),
+      bad: new THREE.MeshBasicMaterial({ color: 0xd04a3a, transparent: true,
+        opacity: 0.35, depthWrite: false })
     };
   }
 
@@ -3024,12 +2823,9 @@ window.BrixBuilding = (function () {
     var g = new THREE.Group();
     var kind = current;
     if (kind === 'f') {
-      var d = new THREE.Mesh(_geo.deck, null); d.position.y = -DECK_T / 2; g.add(d); g.userData.m = d;
-      var offs = [[-1.26, -1.26], [1.26, -1.26], [1.26, 1.26], [-1.26, 1.26]];
-      offs.forEach(function (o) {
-        var p = new THREE.Mesh(_geo.post, null);
-        p.scale.y = 1.2; p.position.set(o[0], -0.6, o[1]); g.add(p);
-      });
+      /* ✅ v0.12.0 призрак фундамента = монолит + крышка (wipe day) */
+      var d = new THREE.Mesh(_geo.fBlock, null); d.position.y = -1.1; g.add(d); g.userData.m = d;
+      var cp = new THREE.Mesh(_geo.fCap, null); cp.position.y = -0.06; g.add(cp);
     } else if (kind === 'w') {
       var w = new THREE.Mesh(_geo.wall, null); w.position.y = WALL_H / 2; g.add(w); g.userData.m = w;
     } else if (kind === 'wi' || kind === 'dw' || kind === 'dr') {
@@ -3857,7 +3653,7 @@ window.BrixBuilding = (function () {
       return;
     }
     /* ============================================================
-       ✅ v0.9.6 СТОИМОСТЬ УСТАНОВКИ: сеточная деталь (солома) или дверь
+       ✅ v0.9.6 СТОИМОСТЬ УСТАНОВКИ: сеточная деталь (хворост) или дверь
        списывают ресурсы ПЕРЕД постановкой. Нет ресурсов — ЛКМ молчит,
        тост «Не хватает ресурсов» (и призрак уже горит красным — canAfford
        в updateGhost). Сервер откажет (bdeny) — вернём (refundCost)
@@ -3865,7 +3661,7 @@ window.BrixBuilding = (function () {
     var pay = installCost(plan.ty);
     if (!payCost(pay)) return;
     var rec = { id: 'L' + (++localSeq), ty: plan.ty,
-      /* ✅ v0.9.5: сеточные детали сразу СОЛОМА (tier 0, хп 100) — вид и
+      /* ✅ v0.9.5: сеточные детали сразу ХВОРОСТ (tier 0, хп 10) — вид и
          ХП-бар верные СРАЗУ, до эха сервера (было «дерево 100/350») */
       tier: UPG_PIECES[plan.ty] ? 0 : undefined,
       hp: UPG_PIECES[plan.ty] ? TIER_HP[0] : undefined,
@@ -4874,42 +4670,30 @@ window.BrixBuilding = (function () {
       return m;
     }
     if (kind === 'f') {
-      M(_geo.deck, gm, 0, -DECK_T / 2);
-      [[-1.26, -1.26], [1.26, -1.26], [1.26, 1.26], [-1.26, 1.26]].forEach(function (o) {
-        var p = M(_geo.post, gm.accent, o[0], -0.6, o[1]);
-        p.scale.y = 1.2;
-      });
-      M(_geo.dbeamX, gm.accent, 0, -0.06, CELL / 2 - 0.08);
-      M(_geo.dbeamX, gm.accent, 0, -0.06, -(CELL / 2 - 0.08));
-      M(_geo.dbeamZ, gm.accent, CELL / 2 - 0.08, -0.06, 0);
-      M(_geo.dbeamZ, gm.accent, -(CELL / 2 - 0.08), -0.06, 0);
+      /* ✅ v0.12.0 превью фундамента = монолит + крышка (wipe day) */
+      M(_geo.fBlock, gm, 0, -1.1);
+      M(_geo.fCap, gm, 0, -0.06);
     } else if (kind === 'w') {
       M(_geo.wall, gm, 0, WALL_H / 2);
-      M(_geo.wbeam, gm.accent, 0, WALL_H * 0.48);
     } else if (kind === 'wi' || kind === 'dw' || kind === 'dr') {
       if (kind === 'wi') {
         M(_geo.wiBot, gm, 0, WI_Y0 / 2);
         M(_geo.wiTop, gm, 0, WI_Y1 + (WALL_H - WI_Y1) / 2);
         M(_geo.wiSide, gm, -(CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);
         M(_geo.wiSide, gm, (CELL / 2 + WI_HALF) / 2, (WI_Y0 + WI_Y1) / 2);
-        M(_geo.wiSill, gm.accent, 0, WI_Y0);
-        M(_geo.wiLintel, gm.accent, 0, WI_Y1);
+        M(_geo.wiSill, gm, 0, WI_Y0);
+        M(_geo.wiLintel, gm, 0, WI_Y1);
       } else {
         M(_geo.dwSide, gm, -(CELL / 2 + DW_HALF) / 2, WALL_H / 2);
         M(_geo.dwSide, gm, (CELL / 2 + DW_HALF) / 2, WALL_H / 2);
         M(_geo.dwTop, gm, 0, DW_H + (WALL_H - DW_H) / 2);
-        M(_geo.dwTrimV, gm.accent, -(DW_HALF + 0.06), DW_H / 2);
-        M(_geo.dwTrimV, gm.accent, DW_HALF + 0.06, DW_H / 2);
-        M(_geo.dwTrimH, gm.accent, 0, DW_H + 0.06);
         if (kind === 'dr') {
-          M(_geo.doorLeaf, gm.accent, 0, DW_H / 2, 0.2);
+          M(_geo.doorLeaf, gm, 0, DW_H / 2, 0.2);
           M(_geo.lockBox, gm, 0.35, 1.42, 0.26);
         }
       }
     } else if (kind === 'c') {
       M(_geo.ceil, gm, 0, CEIL_T / 2);
-      M(_geo.joist, gm.accent, 0, -0.075, 0.75);
-      M(_geo.joist, gm.accent, 0, -0.075, -0.75);
     } else if (kind === 'ld') {
       var LG = ladderGeo();
       for (var k = 0; k < LDR.LO_N; k++) {
@@ -5426,6 +5210,19 @@ window.BrixBuilding = (function () {
     if (upg.open && !holdingHammer()) closeUpg(true);
     updateGhost();
     updateHint();
+    /* ✅ v0.12.0 (wipe-day updatePieces 1:1): пружина «выпрыгивания» —
+       scale = 1 - 0.2 * exp(-a*7) * cos(a*24): старт с 0.8, один
+       перелёт и затухание ровно к 1 за 0.6 с */
+    for (var pi = popList.length - 1; pi >= 0; pi--) {
+      var pe = popList[pi];
+      pe.popAge += dt;
+      var pa = pe.popAge;
+      if (pe.popT > 0) pe.popT -= dt;
+      pe.group.scale.setScalar(pe.popT <= 0
+        ? 1
+        : 1 - 0.2 * Math.exp(-pa * 7) * Math.cos(pa * 24));
+      if (pe.popT <= 0) { pe.group.scale.setScalar(1); popList.splice(pi, 1); }
+    }
     // ✅ v0.4.10: анимация дверей (плавное вращение полотна)
     doorEntries.forEach(function (en) {
       if (en.anim && en.leafPivot) {

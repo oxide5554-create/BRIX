@@ -234,6 +234,13 @@ window.BrixAirdrop = (function () {
     e.st = st;
     if (st === 'ok' && typeof y === 'number' && isFinite(y)) e.y = y;
     if (st === 'ok' && e.fade < 0 && e.chute.length) e.fade = 0;   // запускаем таяние
+    /* ✅ v0.11.0 (Wipe Day): при ПОСАДКЕ включаем КРАСНЫЙ ДЫМ —
+       столб видно с другого конца острова (4 минуты) */
+    if (st === 'ok' && !e.smokeStarted) {
+      e.smokeStarted = true;
+      e.smokeT = 240;
+      e.smokeAcc = 0;
+    }
     if (st === 'fall' && e.chute.length) {
       e.chute.forEach(function (m) { m.visible = true; });
       e.fade = -1;
@@ -450,6 +457,26 @@ window.BrixAirdrop = (function () {
       }
       if (e.tag) e.tag.position.y = (e.st === 'ok' ? 1.9 : 2.4) +
         0.03 * Math.sin(e.swingT * 1.6);
+      /* ✅ v0.11.0 КРАСНЫЙ ДЫМ АИРДРОПА (порт из Wipe Day): поднимающиеся
+         частицы (отрицательная гравитация), пачка каждые 0.07 с, 4 минуты.
+         Цвета: тёмно-красная палитра сигнального дыма */
+      if (e.st === 'ok' && e.smokeT > 0 && window.BrixParticles) {
+        e.smokeT -= dt;
+        e.smokeAcc = (e.smokeAcc || 0) + dt;
+        var smokeCols = [0xc0402c, 0xd25a3c, 0xa8352a];
+        while (e.smokeAcc > 0.07) {
+          e.smokeAcc -= 0.07;
+          var sm = Math.random;
+          BrixParticles.spawn(
+            e.x + (sm() - 0.5) * 0.4, e.y + 0.8, e.z + (sm() - 0.5) * 0.4,
+            (sm() - 0.5) * 0.6 + 0.4, 2.2 + sm() * 1.2, (sm() - 0.5) * 0.6,
+            smokeCols[(sm() * 3) | 0],
+            5 + sm() * 3,      // жизнь 5–8 с
+            0.9 + sm() * 0.5,  // размер
+            -0.05,             // отрицательная гравитация — дым растёт и плывёт вверх
+            0.75);
+        }
+      }
     }
   }
 
@@ -467,6 +494,12 @@ window.BrixAirdrop = (function () {
     tick: tick,
     count: function () { return Object.keys(map).length; },
     planeActive: function () { return !!plane; },
+    /* ✅ v0.11.0: список живых ящиков для МАРКЕРА на карте (minimenu.js) */
+    dropsList: function () {
+      var out = [];
+      for (var k in map) out.push({ x: map[k].x, z: map[k].z, ok: map[k].st === 'ok' });
+      return out;
+    },
     /* 🧪 тестам: прямая ссылка на камеру (поставить ящик перед носом) */
     debugCam: function () { return cam; }
   };

@@ -142,14 +142,14 @@ function httpGet(pathname) {
     wsSend(con.sock, { t: 's', x: 0, y: 6, z: 0, yaw: 0, a: 'idle', hp: 100 });
     await sleep(200);
     /* 1-й удар КАМЕННЫМ топором (1 dmg): придёт bhp (hp 5) — не brk;
-       добиваем БУЛАВОЙ (6 dmg): brk + дропы */
+       добиваем ЖЕЛЕЗНЫМ ТОПОРОМ (1.5 dmg): brk + дропы */
     wsSend(con.sock, { t: 'bhit', id: bid, tool: 'stoneAxe' });
     const hpMsg = await waitFor((m) => (m.t === 'bhp' || m.t === 'brk') && m.id === bid, 1500);
     ok('удар по бочке принят (bhp)', !!hpMsg && hpMsg.t === 'bhp',
       hpMsg ? 'тип ' + hpMsg.t + ', hp=' + hpMsg.hp : 'нет ответа');
     let brkMsg = null;
     for (let i = 0; i < 8 && !brkMsg; i++) {
-      wsSend(con.sock, { t: 'bhit', id: bid, tool: 'mace' });   // булава: 6 dmg/удар
+      wsSend(con.sock, { t: 'bhit', id: bid, tool: 'ironAxe' });   // железо: 1.5 dmg/удар
       brkMsg = await waitFor((m) => m.t === 'brk' && m.id === bid, 900);
       await sleep(350);
     }

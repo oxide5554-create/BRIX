@@ -13,9 +13,10 @@
 window.BrixPvpWeapons = (function () {
   'use strict';
 
-  /* ✅ v0.4.65: категории как на фото — колонки с шапками */
+  /* ✅ v0.4.65: категории как на фото — колонки с шапками.
+     ✅ РЕВОЛЬВЕР-КАРАБИН 3× (rev3x) удалён из игры — на арене его нет */
   var CATEGORIES = [
-    { key: 'pvp.cat.rev', ids: ['revolver', 'rev3x'] },
+    { key: 'pvp.cat.rev', ids: ['revolver'] },
     { key: 'pvp.cat.sg',  ids: ['shotgun'] },
     { key: 'pvp.cat.ak',  ids: ['rifleAk', 'thompson'] }
   ];
@@ -102,7 +103,7 @@ window.BrixPvpWeapons = (function () {
         if (s && s.item && s.item.id === id) { idx = i; break; }
       }
       /* ✅ v0.4.66: инвентарь ПОЛОН (вещи с BrixLand) — кладём оружие
-         в ТЕКУЩИЙ слот принудительно: дробовик/револьвер-карабин
+         в ТЕКУЩИЙ слот принудительно: дробовик/револьвер
          выбираются всегда */
       if (idx === -1 && !added) {
         var it = BrixItems[id];

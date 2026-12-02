@@ -86,9 +86,10 @@ function rollAirdropLoot(forceC4) {
   /* ✅ v0.5.24 (просьба игрока): в первом ящике ОБЯЗАТЕЛЬНО есть C4 —
      объявление в чат честно пишет «АИРДРОП ВЫЛЕТЕЛ С C4» */
   if (forceC4) loot.c4 = 1;
-  /* СТВОЛ: максимум один из пула; обойма частичная — «чуть-чуть» */
-  const guns = ['rifleAk', 'thompson', 'shotgun', 'rev3x', 'mace'];
-  const MAGS = { rifleAk: 10, thompson: 10, shotgun: 2, rev3x: 2, mace: 0 };
+  /* СТВОЛ: максимум один из пула; обойма частичная — «чуть-чуть»
+     (✅ rev3x/mace удалены из игры — в пуле их нет) */
+  const guns = ['rifleAk', 'thompson', 'shotgun'];
+  const MAGS = { rifleAk: 10, thompson: 10, shotgun: 2 };
   const mags = {};
   if (Math.random() < 0.5) {
     const g = guns[Math.floor(Math.random() * guns.length)];

@@ -39,6 +39,9 @@ window.BrixTerrain = (function () {
      (welcome/status.biomes → window.BRIX_BIOMES = 1) только на
      BrixWipe — BrixLand остаётся прежним */
   var S_TEMP = 9099;
+  /* ✅ v0.11.0 (Wipe Day): ГРЕБНЕВЫЕ ГОРЫ — остроконечные хребты на
+     части острова (маска крупным шумом). 1:1 с server.js */
+  var S_MOUNT = 11213;
 
   /* ✅ v0.4.64 СВОЙ РЕЛЬЕФ НА КАЖДОМ СЕРВЕРЕ: гамма-смещение сидов.
      BrixPvP ставит window.BRIX_TERRAIN_SEED = 77701 ДО генерации —
@@ -194,6 +197,13 @@ window.BrixTerrain = (function () {
       var base = 4.2
         + (N.fbm(x * 0.012, z * 0.012, S_HILLS + seedOff() + i * 17, 4) - 0.45) * LY.hillAmp
         + (N.fbm(x * 0.05, z * 0.05, S_DETAIL + seedOff(), 3) - 0.5) * 3.5;
+      /* ✅ v0.11.0 ГРЕБНЕВЫЕ ГОРЫ (порт Wipe Day): ridge-шум — острые
+         хребты вместо бугров; маска крупным шумом — горы не везде,
+         а «горными районами» (как mount*mmask в Wipe Day) */
+      var mm = N.smoothstep(0.05, 0.55, N.fbm(x * 0.0025 - 8, z * 0.0025 + 2, S_MOUNT + seedOff() + i * 53, 3) + 0.25);
+      if (mm > 0) {
+        base += N.ridged(x * 0.0048 + 10, z * 0.0048 + 4, S_MOUNT + seedOff() + i * 31, 4) * mm * 26;
+      }
       /* свои горы-пики (гауссовы шапки) */
       var pk = 0;
       for (var pi = 0; pi < I.peaks.length; pi++) {
@@ -203,6 +213,10 @@ window.BrixTerrain = (function () {
       var kh = -7 + (base + pk + 7) * k;
       if (kh > h) h = kh;                          // острова складываются максимумом
     }
+    /* ✅ v0.11.0 ШИРОКИЕ ПЛЯЖИ (порт Wipe Day «wider beaches»):
+       полоса 0..6 м сжимается к песку — берег становится пологим,
+       песчаная кромка шире, заход в воду плавный */
+    if (h > 0 && h < 6) h = h * (0.55 + 0.45 * h / 6);
     /* плато спавна — ровная площадка У БЕРЕГА (✅ v0.5.26: центр —
        LY.spawn из плана архипелага, раньше был центр карты (0,0)) */
     var sx = LY.spawn ? LY.spawn.x : 0, sz = LY.spawn ? LY.spawn.z : 0;

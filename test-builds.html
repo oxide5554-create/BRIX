@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>BRIX v0.12.0 — тест вида построек (wipe day 1:1)</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #20242a; font-family: Arial, sans-serif; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; background: rgba(0,0,0,.55); padding: 8px 12px; border-radius: 6px; font-size: 13px; z-index: 5; }
+</style>
+</head>
+<body>
+<div id="hud">BRIX v0.12.0 — материалы и формы построек (точная копия Wipe Day)<br>
+Ряд 1: ХВОРОСТ (фундамент/стена/потолок/проём/дверь)<br>
+Ряд 2: ДЕРЕВО (то же) · Ряд 3: КАМЕНЬ · Ряд 4: МЕТАЛЛ</div>
+<script src="/js/lib/three.min.js"></script>
+<script>
+/* ============ ТОЧНАЯ КОПИЯ из js/game/building.js v0.12.0 ============ */
+var TAU_WD = Math.PI * 2;
+function wdRnd(a, b) { return a + (b - a) * Math.random(); }
+function wdPick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+function wdSpeckle(g, w, h, n, cols, s0, s1) {
+  for (var i = 0; i < n; i++) {
+    g.fillStyle = cols[i % cols.length];
+    var s = s0 + Math.random() * (s1 - s0);
+    g.fillRect(Math.random() * w, Math.random() * h, s, s);
+  }
+}
+function wdTex(w, h, draw, rx, ry) {
+  var c = document.createElement('canvas'); c.width = w; c.height = h;
+  var g = c.getContext('2d'); draw(g, w, h);
+  var t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (THREE.SRGBColorSpace !== undefined) t.colorSpace = THREE.SRGBColorSpace;
+  t.repeat.set(rx || 1, ry || 1); t.anisotropy = 4;
+  return t;
+}
+function wdPlanksTex() {
+  return wdTex(256, 256, function (g, w, h) {
+    g.fillStyle = '#7a5634'; g.fillRect(0, 0, w, h);
+    for (var i = 0; i < 6; i++) {
+      var x = i * w / 6, sh = 0.8 + Math.random() * 0.35;
+      g.fillStyle = 'rgb(' + (122 * sh | 0) + ',' + (86 * sh | 0) + ',' + (52 * sh | 0) + ')';
+      g.fillRect(x + 2, 0, w / 6 - 4, h);
+      g.strokeStyle = 'rgba(40,25,12,.35)'; g.lineWidth = 1;
+      for (var k = 0; k < 7; k++) {
+        g.beginPath();
+        var xx = x + 5 + Math.random() * (w / 6 - 10);
+        g.moveTo(xx, 0);
+        g.bezierCurveTo(xx + wdRnd(-4, 4), h * 0.3, xx + wdRnd(-4, 4), h * 0.7, xx + wdRnd(-3, 3), h);
+        g.stroke();
+      }
+      g.fillStyle = '#2a1c10'; g.fillRect(x, 0, 3, h);
+      g.fillStyle = '#3a3a3a';
+      [30, 226].forEach(function (yy) { g.beginPath(); g.arc(x + w / 12, yy, 3, 0, TAU_WD); g.fill(); });
+    }
+    g.fillStyle = 'rgba(50,32,18,.8)'; g.fillRect(0, 118, w, 18);
+  });
+}
+function wdTwigTex() {
+  return wdTex(256, 256, function (g, w, h) {
+    g.clearRect(0, 0, w, h); g.lineCap = 'round';
+    for (var i = 0; i < 26; i++) {
+      g.strokeStyle = wdPick(['#8b6a40', '#77583a', '#9c7a4c']);
+      g.lineWidth = wdRnd(5, 9);
+      g.beginPath();
+      var a = wdRnd(0, TAU_WD), cx = wdRnd(0, w), cy = wdRnd(0, h);
+      g.moveTo(cx - Math.cos(a) * 200, cy - Math.sin(a) * 200);
+      g.lineTo(cx + Math.cos(a) * 200, cy + Math.sin(a) * 200);
+      g.stroke();
+    }
+    g.strokeStyle = '#5c4228'; g.lineWidth = 12; g.strokeRect(6, 6, w - 12, h - 12);
+  });
+}
+function wdStoneTex() {
+  return wdTex(256, 256, function (g, w, h) {
+    g.fillStyle = '#58564f'; g.fillRect(0, 0, w, h);
+    var rows = 6, bh = h / rows;
+    for (var r = 0; r < rows; r++) {
+      var x = (r % 2) * -30;
+      while (x < w) {
+        var bw = wdRnd(50, 80), s = wdRnd(0.85, 1.15);
+        g.fillStyle = 'rgb(' + (128 * s | 0) + ',' + (124 * s | 0) + ',' + (114 * s | 0) + ')';
+        g.fillRect(x + 3, r * bh + 3, bw - 6, bh - 6);
+        x += bw;
+      }
+    }
+    wdSpeckle(g, w, h, 1400, ['rgba(0,0,0,.12)', 'rgba(255,255,255,.08)'], 1, 3);
+  });
+}
+function wdMetalTex() {
+  return wdTex(256, 256, function (g, w, h) {
+    g.fillStyle = '#5f6468'; g.fillRect(0, 0, w, h);
+    for (var i = 0; i < 4; i++) {
+      g.fillStyle = 'rgba(' + (wdRnd(80, 110) | 0) + ',' + (wdRnd(85, 110) | 0) + ',' + (wdRnd(90, 115) | 0) + ',1)';
+      g.fillRect((i % 2) * 128 + 3, (i >> 1) * 128 + 3, 122, 122);
+    }
+    g.fillStyle = '#2d2f31';
+    for (var x = 10; x < w; x += 24) {
+      [8, 120, 136, 248].forEach(function (y) { g.beginPath(); g.arc(x, y, 2.5, 0, TAU_WD); g.fill(); });
+    }
+    for (var k = 0; k < 18; k++) {
+      g.fillStyle = 'rgba(120,60,25,.35)';
+      g.fillRect(wdRnd(0, w), wdRnd(0, h), wdRnd(2, 6), wdRnd(20, 90));
+    }
+  });
+}
+function boxGeoWD(w, h, d, ts) {
+  ts = ts || 3;
+  var g = new THREE.BoxGeometry(w, h, d);
+  var uv = g.attributes.uv;
+  var dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (var f = 0; f < 6; f++) for (var v = 0; v < 4; v++) {
+    var i = f * 4 + v;
+    uv.setXY(i, uv.getX(i) * dims[f][0] / ts, uv.getY(i) * dims[f][1] / ts);
+  }
+  return g;
+}
+/* ============ сцена ============ */
+var renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+if (renderer.outputEncoding !== undefined && THREE.sRGBEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+var scene = new THREE.Scene();
+scene.background = new THREE.Color(0x30353c);
+var camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 300);
+var sun = new THREE.DirectionalLight(0xfff1dc, 1.6);
+sun.position.set(18, 30, 12); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 120 });
+scene.add(sun);
+scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x5a5238, 0.6));
+scene.add(new THREE.AmbientLight(0x404850, 0.25));
+
+function stdW(o) { return new THREE.MeshStandardMaterial(Object.assign({ roughness: 0.9, metalness: 0 }, o)); }
+var mats = {
+  twig: stdW({ map: wdTwigTex(), alphaTest: 0.5, side: THREE.DoubleSide }),
+  planks: stdW({ map: wdPlanksTex() }),
+  stone: stdW({ map: wdStoneTex() }),
+  metal: stdW({ map: wdMetalTex(), metalness: 0.5, roughness: 0.55 }),
+  bark: stdW({ color: 0x4e3826 }),
+  handle: stdW({ color: 0x70747a, metalness: 0.4, roughness: 0.45 })
+};
+var TIER_BY_ROW = ['twig', 'planks', 'stone', 'metal'];
+var CELL = 3, WALL_H = 3, WALL_T = 0.25, CEIL_T = 0.24, DW_HALF = 0.6, DW_H = 2.2, WI_Y0 = 0.95, WI_Y1 = 2.1, WI_HALF = 0.45;
+
+function buildHouse(mat, x0, z0) {
+  var g = new THREE.Group();
+  function add(geo, x, y, z, m) {
+    var mm = new THREE.Mesh(geo, m || mat);
+    mm.position.set(x, y, z);
+    mm.castShadow = true; mm.receiveShadow = true;
+    g.add(mm); return mm;
+  }
+  /* фундамент (pieceVisual 'foundation'): монолит + крышка */
+  add(boxGeoWD(CELL, 2.2, CELL, 3), 0, -1.1, 0);
+  add(boxGeoWD(CELL + 0.1, 0.12, CELL + 0.1, 3), 0, -0.06, 0);
+  /* 4 стены (pieceVisual 'wall') */
+  add(boxGeoWD(CELL, WALL_H, WALL_T, 3), 0, WALL_H / 2, -CELL / 2);
+  add(boxGeoWD(CELL, WALL_H, WALL_T, 3), 0, WALL_H / 2, CELL / 2);
+  add(boxGeoWD(CELL, WALL_H, WALL_T, 3), -CELL / 2, WALL_H / 2, 0).rotation.y = Math.PI / 2;
+  /* стена с дверным проёмом ('проём'): 2 столба 0.9 + перемычка 1.2×0.8 */
+  var px = CELL / 2;
+  add(boxGeoWD(CELL / 2 - DW_HALF, WALL_H, WALL_T, 3), px, WALL_H / 2, -(CELL / 2 + DW_HALF) / 2).rotation.y = Math.PI / 2;
+  add(boxGeoWD(CELL / 2 - DW_HALF, WALL_H, WALL_T, 3), px, WALL_H / 2, (CELL / 2 + DW_HALF) / 2).rotation.y = Math.PI / 2;
+  add(boxGeoWD(DW_HALF * 2, WALL_H - DW_H, WALL_T, 3), px, DW_H + (WALL_H - DW_H) / 2, 0).rotation.y = Math.PI / 2;
+  /* дверь (doorLeaf 'деревянная'): полотно + 2 полосы + ручки */
+  var leafW = DW_HALF * 2 - 0.04, leafH = DW_H - 0.04;
+  var leaf = add(boxGeoWD(leafW, leafH, 0.07, 1.4), px, DW_H / 2, 0, mats.planks);
+  var st1 = add(new THREE.BoxGeometry(leafW - 0.1, 0.12, 0.09), px, 0.4, 0, mats.bark);
+  var st2 = add(new THREE.BoxGeometry(leafW - 0.1, 0.12, 0.09), px, DW_H - 0.4, 0, mats.bark);
+  st1.rotation.y = st2.rotation.y = leaf.rotation.y = Math.PI / 2;
+  var h1 = add(new THREE.BoxGeometry(0.05, 0.05, 0.08), px + 0.0, 1.05, leafW / 2 - 0.15, mats.handle);
+  var h2 = add(new THREE.BoxGeometry(0.05, 0.05, 0.08), px, 1.05, -(leafW / 2 - 0.15), mats.handle);
+  /* потолок (pieceVisual 'floor') */
+  add(boxGeoWD(CELL, CEIL_T, CELL, 3), 0, WALL_H + CEIL_T / 2, 0);
+  /* окно на 2 этаже для наглядности */
+  var y1 = WALL_H + CEIL_T;
+  add(boxGeoWD(CELL, WI_Y0, WALL_T, 3), 0, y1 + WI_Y0 / 2, -CELL / 2);
+  add(boxGeoWD(CELL, WALL_H - WI_Y1, WALL_T, 3), 0, y1 + WI_Y1 + (WALL_H - WI_Y1) / 2, -CELL / 2);
+  add(boxGeoWD(CELL / 2 - WI_HALF, WI_Y1 - WI_Y0, WALL_T, 3), -(CELL / 2 + WI_HALF) / 2, y1 + (WI_Y0 + WI_Y1) / 2, -CELL / 2);
+  add(boxGeoWD(CELL / 2 - WI_HALF, WI_Y1 - WI_Y0, WALL_T, 3), (CELL / 2 + WI_HALF) / 2, y1 + (WI_Y0 + WI_Y1) / 2, -CELL / 2);
+  g.position.set(x0, 2.2, z0);
+  scene.add(g);
+}
+
+for (var row = 0; row < 4; row++) {
+  buildHouse(mats[TIER_BY_ROW[row]], (row - 1.5) * 7.5, 0);
+}
+/* земля-плита */
+var ground = new THREE.Mesh(new THREE.BoxGeometry(40, 0.5, 14), stdW({ color: 0x6a7a4a }));
+ground.position.y = -0.25; ground.receiveShadow = true;
+scene.add(ground);
+
+camera.position.set(0, 7.5, 17.5);
+camera.lookAt(0, 2.4, 0);
+
+function loop() {
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+loop();
+addEventListener('resize', function () {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

@@ -203,27 +203,25 @@ window.BrixWorld = (function () {
       }
     })();
 
-    /* ✅ v0.4.52 дневные облака — И В ЯСНУЮ ПОГОДУ их теперь 20 (было
-       12), заметнее и мягче; закат/рассвет красит их в золото,
-       ночью они темнеют, в хмуро бледнеют и прячутся под тучи.
-       ✅ ФИКС «ОБЛАКОВ НЕ ВИДНО»: плоскости повёрнуты нормалью ВВЕРХ,
-       а игрок смотрит с земли СНИЗУ — FrontSide отсекал заднюю грань,
-       и облака были НЕВИДИМЫ. Теперь side: DoubleSide — видны всегда */
+    /* ✅ v0.4.52 дневные облака; ✅ v0.11.0 (Wipe Day): теперь 34 (было 20),
+       заметнее (opacity 0.52) и быстрее плывут — небо живое, как в Wipe Day;
+       закат/рассвет красит их в золото, ночью они темнеют, в хмуро бледнеют
+       и прячутся под тучи. DoubleSide — видны с земли */
     var clouds = new THREE.Group();
     var rng = N.makeRng(777 + seedOffW());   /* ✅ v0.5.23: облака по сиду */
     var cloudMat = new THREE.MeshBasicMaterial({
       color: 0xf7f5ef,
       alphaMap: cloudTex,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.52,
       depthWrite: false,
       /* ✅ v0.9.0: облака в тумане — при малой дальности они плавно
          тонут в дымке, а не обрываются по краю даль плоскости */
       fog: true,
       side: THREE.DoubleSide
     });
-    for (var i = 0; i < 20; i++) {
-      var w = 90 + rng() * 150;
+    for (var i = 0; i < 34; i++) {
+      var w = 110 + rng() * 180;
       var g2 = new THREE.PlaneGeometry(w, w * (0.5 + rng() * 0.3));
       var m = new THREE.Mesh(g2, cloudMat);
       m.rotation.x = -Math.PI / 2;
@@ -281,7 +279,7 @@ window.BrixWorld = (function () {
         var i2;
         for (i2 = 0; i2 < clouds.children.length; i2++) {
           var c1 = clouds.children[i2];
-          c1.position.x += 0.02 * (1 + (i2 % 3) * 0.4);
+          c1.position.x += 0.045 * (1 + (i2 % 3) * 0.4);   /* ✅ v0.11.0: быстрее, как в Wipe Day */
           if (c1.position.x > T.WORLD_SIZE * 0.9) c1.position.x = -T.WORLD_SIZE * 0.9;
         }
         for (i2 = 0; i2 < storm.children.length; i2++) {
@@ -421,22 +419,155 @@ window.BrixWorld = (function () {
   /* ---------------- Вода ---------------- */
 
   function createWater(scene) {
-    /* ✅ v0.5.25: вода ДО ГОРИЗОНТА (просьба владельца «пустое место —
-       не фон, а вода»): было 2.6 размера мира — за краем виден фон.
-       Теперь 9 размеров мира: во все стороны океан без «пустоты» */
-    var geo = new THREE.PlaneGeometry(T.WORLD_SIZE * 9, T.WORLD_SIZE * 9);
+    /* ============================================================
+       ✅ v0.11.0 ВОДА КАК В WIPE DAY (просьба «там вода очень красивая»):
+       · SWELL — три синусоиды в ВЕРШИННОМ шейдере (GPU, без пересбора
+         меша на CPU) + аналитические нормали;
+       · ГЛУБИНА: DataTexture высот мира — на мели бирюзовая, глубоко —
+         тёмная, у берега ПОЛОСЫ ПЕНЫ (анимированные);
+       · НОРМАЛ-КАРТА РЯБИ (процедурный canvas) со скроллом — блики солнца;
+       · ПОДВОДНЫЙ ОКЕАН ДО ГОРИЗОНТА: сегментированный лист 4000×4000
+         «прыгает» за камерой (бесконечный океан), за ним — тёмный
+         фоновый лист ниже уровня воды.
+       Сегментированный лист: 128×128 сегментов × 31 м — волны ≈ 78 м.
+       ============================================================ */
+    var TILE = 31.25;                       // размер сегмента, м (4000/128)
+    var geo = new THREE.PlaneGeometry(4000, 4000, 128, 128);
     var mat = new THREE.MeshStandardMaterial({
       color: 0x3f6d66,
       transparent: true,
       opacity: 0.84,
-      roughness: 0.3,
-      metalness: 0.08
+      roughness: 0.1,
+      metalness: 0.05
     });
+
+    /* ---------- карта ГЛУБИНЫ мира (R = глубина/12, G = суша) ---------- */
+    var WORLD = T.WORLD_SIZE, HALF = T.WORLD_HALF;
+    var DEPTH_N = 200;                       // 200×200 → 10 м на тексель
+    var WATER_U = { tDepth: { value: null }, wTime: { value: 0 }, wWorld: { value: WORLD }, wHalf: { value: HALF } };
+    function buildDepthTex() {
+      try {
+        var data = new Uint8Array(DEPTH_N * DEPTH_N * 4);
+        var hf = T.meshHeightAt || T.heightAt;
+        if (!hf) return;
+        for (var y = 0; y < DEPTH_N; y++) {
+          for (var x = 0; x < DEPTH_N; x++) {
+            var wx = (x / (DEPTH_N - 1)) * WORLD - HALF;
+            var wz = (y / (DEPTH_N - 1)) * WORLD - HALF;
+            var h = hf(wx, wz) || 0;
+            var k = (y * DEPTH_N + x) * 4;
+            data[k] = Math.max(0, Math.min(1, -h / 12)) * 255;
+            data[k + 1] = h > T.WATER_LEVEL ? 255 : 0;
+            data[k + 2] = 0;
+            data[k + 3] = 255;
+          }
+        }
+        var tex = new THREE.DataTexture(data, DEPTH_N, DEPTH_N, THREE.RGBAFormat);
+        tex.magFilter = THREE.LinearFilter;
+        tex.minFilter = THREE.LinearFilter;
+        tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.needsUpdate = true;
+        WATER_U.tDepth.value = tex;
+        if (mat) mat.needsUpdate = true;
+      } catch (eD) {}
+    }
+
+    /* ---------- инъекция шейдера: волны + глубина + пена ---------- */
+    mat.onBeforeCompile = function (sh) {
+      Object.assign(sh.uniforms, WATER_U);
+      sh.vertexShader = 'uniform float wTime;\nvarying vec3 vWWPos;\n' + sh.vertexShader
+        .replace('#include <beginnormal_vertex>',
+          'vec2 wp0 = (modelMatrix * vec4(position, 1.0)).xz;\n' +
+          'float wA = wp0.x * 0.08 + wTime * 1.1, wB = wp0.y * 0.11 - wTime * 0.9, wC = (wp0.x + wp0.y) * 0.23 + wTime * 2.1;\n' +
+          'float wdx = cos(wA) * 0.0144 + cos(wC) * 0.0115, wdz = cos(wB) * 0.0154 + cos(wC) * 0.0115;\n' +
+          'vec3 objectNormal = normalize(vec3(-wdx, 1.0, -wdz));')
+        .replace('#include <begin_vertex>',
+          '#include <begin_vertex>\n' +
+          'transformed.z += sin(wA) * 0.18 + sin(wB) * 0.14 + sin(wC) * 0.05;\n' +   // z: до rotateX — высота
+          'vWWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = 'uniform sampler2D tDepth;\nuniform float wTime, wWorld, wHalf;\nvarying vec3 vWWPos;\n' +
+        sh.fragmentShader.replace('#include <color_fragment>',
+          '#include <color_fragment>\n' +
+          'vec2 wuv = (vWWPos.xz + wHalf) / wWorld + 0.5 / ' + DEPTH_N.toFixed(1) + ';\n' +
+          'float inside = step(0.0, wuv.x) * step(wuv.x, 1.0) * step(0.0, wuv.y) * step(wuv.y, 1.0);\n' +
+          'float wd = mix(12.0, texture2D(tDepth, wuv).r * 12.0, inside);\n' +
+          'vec3 shallow = diffuseColor.rgb * vec3(1.05, 1.85, 1.6) + vec3(0.02, 0.05, 0.03);\n' +
+          'float deepK = smoothstep(0.2, 7.5, wd);\n' +
+          'diffuseColor.rgb = mix(shallow, diffuseColor.rgb * 0.92, deepK);\n' +
+          'float fn = sin(vWWPos.x * 0.9 + wTime * 1.3) * sin(vWWPos.z * 0.8 - wTime * 1.1) * 0.5 + 0.5;\n' +
+          'float foam = smoothstep(0.75, 0.05, wd) * (0.55 + 0.45 * fn) * inside;\n' +
+          'float band = smoothstep(0.85, 1.0, sin(wd * 9.0 - wTime * 1.6) * 0.5 + 0.5) * smoothstep(1.6, 0.3, wd) * inside;\n' +
+          'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.96, 0.95), clamp(foam * 0.6 + band * 0.35, 0.0, 0.85));\n' +
+          'diffuseColor.a *= mix(0.62, 1.0, smoothstep(0.0, 3.5, wd)) + foam * 0.3;');
+    };
+
     var mesh = new THREE.Mesh(geo, mat);
     mesh.rotation.x = -Math.PI / 2;
     mesh.position.y = T.WATER_LEVEL;
     mesh.renderOrder = 1;
+    mesh.receiveShadow = false;
     scene.add(mesh);
+
+    /* фоновый океан до горизонта (за краем сегментированного листа;
+       на 2.5 м ниже — не просвечивает через мель, z-fighting исключён) */
+    var farGeo = new THREE.PlaneGeometry(T.WORLD_SIZE * 9, T.WORLD_SIZE * 9);
+    var farMat = new THREE.MeshStandardMaterial({ color: 0x27505c, roughness: 0.35, metalness: 0.05 });
+    var farMesh = new THREE.Mesh(farGeo, farMat);
+    farMesh.rotation.x = -Math.PI / 2;
+    farMesh.position.y = T.WATER_LEVEL - 2.5;
+    scene.add(farMesh);
+
+    /* ---------- нормал-карта ряби (14 синусоид → нормали, canvas) ---------- */
+    var rippleTex = (function () {
+      try {
+        var N = 256;
+        var c = document.createElement('canvas'); c.width = c.height = N;
+        var g = c.getContext('2d');
+        var id = g.createImageData(N, N);
+        var waves = [];
+        for (var k = 0; k < 14; k++) {
+          waves.push([
+            (1 + Math.floor(Math.random() * 7)) * (Math.random() < 0.5 ? -1 : 1),
+            (1 + Math.floor(Math.random() * 7)) * (Math.random() < 0.5 ? -1 : 1),
+            Math.random() * Math.PI * 2,
+            (0.3 + Math.random() * 0.7) / (k * 0.25 + 1)
+          ]);
+        }
+        function hh(x, y) {
+          var s = 0;
+          for (var i = 0; i < waves.length; i++) {
+            var w = waves[i];
+            s += Math.sin(Math.PI * 2 * (w[0] * x + w[1] * y) / N + w[2]) * w[3];
+          }
+          return s;
+        }
+        for (var y = 0; y < N; y++) {
+          for (var x = 0; x < N; x++) {
+            var dx = hh(x + 1, y) - hh(x - 1, y);
+            var dy = hh(x, y + 1) - hh(x, y - 1);
+            var nx = -dx * 2.2, ny = -dy * 2.2, nz = 1;
+            var L = Math.sqrt(nx * nx + ny * ny + nz * nz);
+            nx /= L; ny /= L; nz /= L;
+            var i4 = (y * N + x) * 4;
+            id.data[i4] = (nx * 0.5 + 0.5) * 255;
+            id.data[i4 + 1] = (ny * 0.5 + 0.5) * 255;
+            id.data[i4 + 2] = (nz * 0.5 + 0.5) * 255;
+            id.data[i4 + 3] = 255;
+          }
+        }
+        g.putImageData(id, 0, 0);
+        var t = new THREE.CanvasTexture(c);
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.repeat.set(70, 70);
+        return t;
+      } catch (eN) { return null; }
+    })();
+    if (rippleTex) {
+      mat.normalMap = rippleTex;
+      mat.normalScale = new THREE.Vector2(0.45, 0.45);
+    }
+    mat.needsUpdate = true;
+    buildDepthTex();
 
     /* ✅ v0.4.51: вода живёт вместе со светом — тёмная ночью,
        закатная у горизонта, серая в хмуро (цвета переиспользуем) */
@@ -445,8 +576,19 @@ window.BrixWorld = (function () {
     var _wc = new THREE.Color();
 
     return {
-      tick: function (t) {
-        mat.opacity = 0.82 + Math.sin(t * 0.6) * 0.04;
+      tick: function (t, camera) {
+        /* время волн в шейдер */
+        WATER_U.wTime.value = t;
+        /* скролл нормал-карты с параллаксом от позиции листа */
+        if (rippleTex) {
+          var kk = 70 / 4000;
+          rippleTex.offset.set(t * 0.012 + mesh.position.x * kk, t * 0.007 - mesh.position.z * kk);
+        }
+        /* бесконечный океан: лист прыгает за камерой шагом по сегменту */
+        if (camera && camera.position) {
+          mesh.position.x = Math.round(camera.position.x / TILE) * TILE;
+          mesh.position.z = Math.round(camera.position.z / TILE) * TILE;
+        }
       },
       updateEnv: function (e) {
         _wc.copy(W_DAY);
@@ -454,11 +596,17 @@ window.BrixWorld = (function () {
         _wc.lerp(W_DUSK, e.glowK * 0.6);
         _wc.lerp(W_GLOOM, e.gloomyK * 0.6);
         mat.color.copy(_wc);
+        farMat.color.copy(_wc).multiplyScalar(0.72);
       },
       dispose: function () {
         scene.remove(mesh);
+        scene.remove(farMesh);
         geo.dispose();
         mat.dispose();
+        farGeo.dispose();
+        farMat.dispose();
+        if (WATER_U.tDepth.value) WATER_U.tDepth.value.dispose();
+        if (rippleTex) rippleTex.dispose();
       }
     };
   }
@@ -1846,7 +1994,17 @@ window.BrixWorld = (function () {
             var az = t * t * (Math.PI / 2) * 0.94 * rec.fallDir;
             setTreeMatrix(rec, baseMatrix(rec, rec.m0, az, 'z'));
             dirty = true;
-            if (t >= 1) rec.state = 'fallen';
+            if (t >= 1) {
+              rec.state = 'fallen';
+              /* ✅ v0.11.0 (Wipe Day): дерево УПАЛО — клубы пыли, листва,
+                 обломки; сработает и при падении, доигранном по сети */
+              if (window.BrixParticles) {
+                var _fp = { x: rec.x, y: rec.y + 0.3, z: rec.z };
+                BrixParticles.fx.dirt(_fp);
+                BrixParticles.fx.leaf({ x: rec.x, y: rec.y + 1.5, z: rec.z });
+                BrixParticles.chunks(_fp, [0x9c7a4c, 0x6b5030, 0x8a877f], 6, 0.16, 3.4);
+              }
+            }
           } else if (rec.state === 'fallen') {
             rec.hideT += delta;
             if (rec.hideT > 2.5) {
@@ -1913,6 +2071,11 @@ window.BrixWorld = (function () {
         rec.state = 'gone';
         // ✅ v0.2.9: жила рассыпалась — коллайдер больше не нужен
         if (rec.collider) rec.collider.active = false;
+        /* ✅ v0.11.0 (Wipe Day): ДОБИВАНИЕ — рассыпание в обломки.
+           Здесь, а не в hitOre: сработает и при чужом/сетевом разборе */
+        if (window.BrixParticles && rec.x != null) {
+          BrixParticles.finish({ x: rec.x, y: (rec.y || 0) + 0.6, z: rec.z }, 'stone');
+        }
         var m = baseMatrix(rec, rec.m0, 0, 'x', true);
         var insts = oreNodes[rec.type].meshes || [];
         insts.forEach(function (im) { im.setMatrixAt(rec.i, m); });
@@ -1922,6 +2085,10 @@ window.BrixWorld = (function () {
       hideCactus: function (rec) {
         rec.state = 'gone';
         if (rec.collider) rec.collider.active = false;
+        /* ✅ v0.11.0 (Wipe Day): кактус рассыпается (и по сети тоже) */
+        if (window.BrixParticles && rec.x != null) {
+          BrixParticles.finish({ x: rec.x, y: (rec.y || 0) + 0.6, z: rec.z }, 'cactus');
+        }
         var m = baseMatrix(rec, rec.m0, 0, 'x', true);
         (rec.meshes || []).forEach(function (im) { im.setMatrixAt(rec.i, m); });
         (rec.meshes || []).forEach(function (im) { im.instanceMatrix.needsUpdate = true; });

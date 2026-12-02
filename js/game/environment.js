@@ -30,18 +30,18 @@ window.BrixEnvironment = (function () {
 
   /* ---------------- фазы суток (секунды) ---------------- */
 
-  /* ✅ v0.4.62: сутки = 47 МИНУТ (просьба игрока), фазы пропорциональны
-     старым (120/720/180/90/600 при 28.5 мин × 1.649): рассвет 198 с,
-     день ~19.8 мин, закат 297 с, сумерки 148 с, ночь 16.5 мин.
-     1:1 с server.js ENV_PHASES (авторитет часов — сервер) */
+  /* ✅ v0.11.0: СУТКИ КАК В WIPE DAY — 18 МИНУТ (DAY_LEN 1080) вместо 47.
+     Пропорции подобраны под непрерывный ход солнца Wipe Day: ночь ~18.5%
+     цикла (~3.3 мин), день — основная часть. 1:1 с server.js ENV_PHASES
+     (авторитет часов — сервер) */
   var PHASES = [
-    { id: 'dawn',   dur: 198 },   // рассвет — малая фаза между ночью и днём
-    { id: 'day',    dur: 1187 },  // день — ~19.8 минут
-    { id: 'sunset', dur: 297 },   // закат — ~5 минут
-    { id: 'dusk',   dur: 148 },   // сумерки — малая фаза между закатом и ночью
-    { id: 'night',  dur: 990 }    // ночь — 16.5 минут
+    { id: 'dawn',   dur: 130 },   // рассвет
+    { id: 'day',    dur: 500 },   // день
+    { id: 'sunset', dur: 160 },   // закат
+    { id: 'dusk',   dur: 90 },    // сумерки
+    { id: 'night',  dur: 200 }    // ночь — короткая и НЕ ТЁМНАЯ (см. палитру)
   ];
-  var CYCLE_LEN = 2820;          // 198+1187+297+148+990 = 2820 с = 47 минут
+  var CYCLE_LEN = 1080;          // 130+500+160+90+200 = 1080 с = 18 минут, как в Wipe Day
 
   /* ---------------- погода (секунды) ---------------- */
 
@@ -62,11 +62,11 @@ window.BrixEnvironment = (function () {
 
   var PAL = {
     dawn: {
-      zen: C2(0x101631, 0x5f97d0), hor: C2(0x2c3050, 0xffc98a),
-      sun: C2(0x8a90b8, 0xffe6b8), fog: C2(0x1a2130, 0xe0bfa0),
-      hemiSky: C2(0x202a48, 0xa5c0dc), hemiGnd: C2(0x171a1e, 0x5c574b),
-      hemiI: N2(0.24, 0.9), sunI: N2(0.35, 2.7),
-      sunC: C2(0x9db8e8, 0xffd090), exp: N2(1.02, 1.18),
+      zen: C2(0x1c2547, 0x5f97d0), hor: C2(0x3c4062, 0xffc98a),
+      sun: C2(0x8a90b8, 0xffe6b8), fog: C2(0x2c3750, 0xe0bfa0),
+      hemiSky: C2(0x323e68, 0xa5c0dc), hemiGnd: C2(0x26242a, 0x5c574b),
+      hemiI: N2(0.44, 0.9), sunI: N2(0.6, 2.7),
+      sunC: C2(0x9db8e8, 0xffd090), exp: N2(1.09, 1.18),
       el: function (k) { return -0.3 + 0.65 * k; }   // солнце встаёт из-за горизонта
     },
     day: {
@@ -86,19 +86,22 @@ window.BrixEnvironment = (function () {
       el: function (k) { return 0.35 * (1 - k); }    // солнце опускается к горизонту
     },
     dusk: {
-      zen: C2(0x74469e, 0x1c2144), hor: C2(0xff5f3c, 0x3a3458),
-      sun: C2(0xff8d4a, 0x80609a), fog: C2(0xd88a6e, 0x3a3a52),
-      hemiSky: C2(0x8a6a9a, 0x2e3358), hemiGnd: C2(0x4a3830, 0x241f1e),
-      hemiI: N2(0.6, 0.28), sunI: N2(1.7, 0.4),
-      sunC: C2(0xff9048, 0x9078b8), exp: N2(1.14, 1.04),
+      zen: C2(0x74469e, 0x2c3560), hor: C2(0xff5f3c, 0x4a4a74),
+      sun: C2(0xff8d4a, 0x80609a), fog: C2(0xd88a6e, 0x4a4a6a),
+      hemiSky: C2(0x8a6a9a, 0x3e4a78), hemiGnd: C2(0x4a3830, 0x2e2a28),
+      hemiI: N2(0.6, 0.46), sunI: N2(1.7, 0.62),
+      sunC: C2(0xff9048, 0x9078b8), exp: N2(1.14, 1.10),
       el: function (k) { return -0.3 * k; }          // под горизонтом
     },
     night: {
-      zen: C2(0x1c2144, 0x101631), hor: C2(0x3a3458, 0x2c3050),
-      sun: C2(0x80609a, 0x8a90b8), fog: C2(0x3a3a52, 0x1a2130),
-      hemiSky: C2(0x2e3358, 0x202a48), hemiGnd: C2(0x241f1e, 0x171a1e),
-      hemiI: N2(0.28, 0.24), sunI: N2(0.4, 0.35),
-      sunC: C2(0x9078b8, 0x9db8e8), exp: N2(1.04, 1.02),
+      /* ✅ v0.11.0 (Wipe Day): НОЧЬ НЕ ТЁМНАЯ — лунный свет 0.5+
+         экспозиция 1.08: видно рельеф, силуэты деревьев и дорогу,
+         фонарь не обязателен. Раньше было почти чёрное небо */
+      zen: C2(0x2c3560, 0x1c2547), hor: C2(0x4a4a74, 0x3c4268),
+      sun: C2(0x80609a, 0x8a90b8), fog: C2(0x4a4a6a, 0x2c3750),
+      hemiSky: C2(0x3e4a78, 0x323e68), hemiGnd: C2(0x2e2a28, 0x26242a),
+      hemiI: N2(0.52, 0.48), sunI: N2(0.62, 0.55),
+      sunC: C2(0x9078b8, 0x9db8e8), exp: N2(1.10, 1.08),
       el: function (k) { return -0.3 - 0.25 * Math.sin(Math.PI * k); }  // луна в зените
     }
   };
@@ -191,7 +194,7 @@ window.BrixEnvironment = (function () {
     /* ✅ v0.4.66 ПВП-АРЕНА: на арене ВСЕГДА ДЕНЬ (фаза 'day',
        фиксированное время цикла), погода — своя у реалма */
     var ctIn = Number(msg.ct) || 0;
-    if (window.BRIX_PVP) ctIn = 198 + 380;   // середина дня
+    if (window.BRIX_PVP) ctIn = 130 + 250;   // середина дня (✅ v0.11.0: под цикл 1080)
     srv = {
       ct: Math.max(0, Math.min(CYCLE_LEN, ctIn)),
       wx: String(msg.wx || 'clear'),
@@ -303,7 +306,7 @@ window.BrixEnvironment = (function () {
     /* туман: базовый + густой в хмуро + чуть плотнее ночью;
        ✅ v0.9.0: всё умножается на коэффициент дальности прорисовки —
        слайдер в настройках делает дымку плотнее при малой дальности */
-    cur.fogDensity = (0.00092 + 0.0032 * cur.gloomyK + 0.0006 * cur.nightK) * fogK();
+    cur.fogDensity = (0.00092 + 0.0032 * cur.gloomyK + 0.0004 * cur.nightK) * fogK();
 
     /* игровые часы: рассвет начинается в 05:00 */
     var mins = (5 * 60 + (ct / CYCLE_LEN) * 24 * 60) % (24 * 60);

@@ -154,9 +154,9 @@ const SRV_VER = '0.5.9';   /* ✅ v0.5.0 — ЗАМЕНИ server.js И ПЕРЕ�
    ВАЖНО: замени server.js и ПЕРЕЗАПУСТИ сервер, чтобы игра не
    показывала баннер «СЕРВЕР СТАРЫЙ» (клиент 0.4.37 > сервер 0.4.36).
    ✅ v0.4.36 РЕВОЛЬВЕР-КАРАБИН 3× + ПОТОЛОК УРОНА ПО ОРУЖИЮ:
-   1) новый снайпер — пуля rev3x (45) НЕ проходит под старым потолком 'shot' (≤20),
+   1) (история v0.4.36: снайпер rev3x удалён из игры вместе с потолком),
       теперь потолок урона считается по оружию из phit (msg.w):
-      shotgun 96 (8 дробин по 12), rev3x 45, ak/revolver 20, thompson 12, прочее 20;
+      shotgun 96 (8 дробин по 12), ak/revolver 20, thompson 12, прочее 20;
    2) ФИКС ПОПУТНО: раньше ЛЮБОЙ выстрел резался до 20 — дробовик в мультиплеере
       НЕ МОГ убить с одного выстрела (в упор до 96 дробью). Теперь честно.
    ✅ v0.4.35 ТОМПСОН: пуля томпсона (12) проходит под потолком 'thompson' (12).
@@ -549,9 +549,10 @@ function buildCheckblockLayout(seed) {
    скрап всегда, метал/пружина/труба с шансом, корпус берданки/АК — редко.
    Лут ХРАНИТСЯ НА СЕРВЕРЕ: взял один предмет — у всех осталось остальное.
    ✅ v0.4.44 НОВЫЙ ЛУТ ВОЕННОГО ЯЩИКА (просьба игрока): КАЛАШ, ТОМПСОН,
-   ДРОБОВИК, БУЛАВА, РЕВОЛЬВЕР-КАРАБИН, С4, ПОРОХ и ПАТРОНЫ — оружие
-   попадает ЦЕЛИКОМ (rifleAk/thompson/shotgun/rev3x/mace — нестандартные,
-   штучные предметы). Военный ящик стал НАСТОЯЩЕЙ ДРОП-СТАНЦИЕЙ */
+   ДРОБОВИК, С4, ПОРОХ и ПАТРОНЫ — оружие попадает ЦЕЛИКОМ
+   (rifleAk/thompson/shotgun — нестандартные, штучные предметы).
+   ✅ РЕВОЛЬВЕР-КАРАБИН 3× и БУЛАВА УДАЛЕНЫ ИЗ ИГРЫ — в луте их нет.
+   Военный ящик стал НАСТОЯЩЕЙ ДРОП-СТАНЦИЕЙ */
 function rollLoot(mil) {
   const r = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
   const loot = { scrap: r(4, 8), metal: 0, spring: 0, pipe: 0, rifleBody: 0,
@@ -570,7 +571,7 @@ function rollLoot(mil) {
        патроны уже сверху; ровно ОДНО оружие (шанс 65%), С4 — редко */
     if (Math.random() < 0.8) loot.gunpowder = r(15, 60);
     if (Math.random() < 0.65) {
-      const guns = ['rifleAk', 'thompson', 'shotgun', 'rev3x', 'mace'];
+      const guns = ['rifleAk', 'thompson', 'shotgun'];
       loot[guns[Math.floor(Math.random() * guns.length)]] = 1;
     }
     if (Math.random() < 0.22) loot.c4 = 1;
@@ -1415,11 +1416,7 @@ function maxBuildHp(ty) {
   if (ty === 'ld') return 250;
   return (ty === 'f') ? 350 : 300;   // фундамент 350, остальные постройки 300
 }
-const BUILD_DMG = { axe: 0.2, pickaxe: 0.25, ironPickaxe: 0.5, ironAxe: 1 / 3,
-  /* ✅ v0.4.44 булава ЛОМАЕТ ПОСТРОЙКИ (просьба игрока «почему булава не
-     может ломать постройки и бочки»): 30 хп за удар — стена/потолок (300)
-     с 10 ударов, сундук (25) с одного. Бочка — с одного удара (6 хп) */
-  mace: 30 };
+const BUILD_DMG = { axe: 0.2, pickaxe: 0.25, ironPickaxe: 0.5, ironAxe: 1 / 3 };
 
 function publicBuild(b) {
   const out = { id: b.id, ty: b.ty, gx: b.gx, gz: b.gz, top: b.top,
@@ -2309,8 +2306,7 @@ server.on('upgrade', (req, sock) => {
                железные топор/кирка — 1.5 за удар (4 удара),
                БУЛАВА — 6 за удар (1 удар, просьба игрока).
                Кулак — 1 (6 ударов, как камень) */
-            const dmg = msg.tool === 'mace' ? 6
-              : (msg.tool === 'ironAxe' || msg.tool === 'ironPickaxe') ? 1.5
+            const dmg = (msg.tool === 'ironAxe' || msg.tool === 'ironPickaxe') ? 1.5
               : 1;
             rec.bar.hp -= dmg;
             if (rec.bar.hp <= 0) {
@@ -2892,11 +2888,11 @@ server.on('upgrade', (req, sock) => {
              ✅ v0.4.40 и БЛИЖНИЙ БОЙ поднят с 10: у каждого инструмента свой
              потолок (каменный топор 13, каменная кирка 14, железные 24,
              БУЛАВА 97) — раньше булава не пробивала бы и 97/10 */
-          const SHOT_CAP = { shotgun: 104, rev3x: 20, ak: 33, thompson: 23, revolver: 18,
+          const SHOT_CAP = { shotgun: 104, ak: 33, thompson: 23, revolver: 18,
             c4: 250 };   /* ✅ v0.4.41: С4 в режиме вкладок — взрыв убивает; в
             серверном режиме урон С4 считает сам сервер (case 'c4boom'),
             phit 'c4' туда не доходит */
-          const MELEE_CAP = { axe: 13, pickaxe: 14, ironAxe: 24, ironPickaxe: 24, mace: 97,
+          const MELEE_CAP = { axe: 13, pickaxe: 14, ironAxe: 24, ironPickaxe: 24,
             c4: 250 };   /* ✅ v0.4.41: и в ближнем бою на всякий случай */
           const cap = kind === 'shot'
             ? (SHOT_CAP[String(msg.w || '')] || 20)

@@ -97,7 +97,7 @@ window.BrixI18N = (function () {
     'srv.in': 'через',
     // ПВП-арена (BrixPvP): список оружия на E (как на фото — категории)
     'pvp.title': 'ВЫБОР ОРУЖИЯ',
-    'pvp.sub': 'Огнестрелы арены — без С4 и булавы',
+    'pvp.sub': 'Огнестрелы арены — без С4',
     'pvp.hint': 'Патроны бесконечные — но перезаряжаться надо. E / ESC — закрыть.',
     'pvp.mag': 'обойма {n}',
     'pvp.melee': 'ближний бой',
@@ -180,7 +180,6 @@ window.BrixI18N = (function () {
     'item.rifleAk': 'КАЛАШ',
     'item.rifleBullet': 'ПАТРОН КАЛАША',
     'item.thompson': 'ТОМПСОН',   // ✅ v0.4.35
-    'item.rev3x': 'РЕВОЛЬВЕР-КАРАБИН 3×',   // ✅ v0.4.36
     'item.ammo': 'ПАТРОНЫ',
     'hint.emptyMag': 'Обойма пуста — нажми R для перезарядки',
     'hint.noAmmo': 'Нет патронов — ищи в ВОЕННЫХ (зелёных) ящиках',
@@ -255,8 +254,6 @@ window.BrixI18N = (function () {
     'wep.ak': 'Калаш',
     'wep.shotgun': 'Дробовик',
     'wep.thompson': 'Томпсон',   // ✅ v0.4.35
-    'wep.rev3x': 'Револьвер-карабин 3×',   // ✅ v0.4.36
-    'wep.mace': 'Булава',   // ✅ v0.4.40
     'wep.c4': 'С4',   // ✅ v0.4.41 (взрыв)
     'death.hs': ' · В ГОЛОВУ',   // ✅ v0.4.40 хит-маркеры: метка в меню смерти
     'loot.title': 'ЯЩИК',
@@ -561,7 +558,7 @@ window.BrixI18N = (function () {
     'srv.colMode': 'MODE',
     'srv.in': 'in',
     'pvp.title': 'WEAPON SELECT',
-    'pvp.sub': 'Arena guns — no C4 or mace',
+    'pvp.sub': 'Arena guns — no C4',
     'pvp.hint': 'Ammo is infinite — reloading still takes time. E / ESC to close.',
     'pvp.mag': 'mag {n}',
     'pvp.melee': 'melee',
@@ -643,7 +640,6 @@ window.BrixI18N = (function () {
     'item.rifleAk': 'AK RIFLE',
     'item.rifleBullet': 'RIFLE BULLET',
     'item.thompson': 'THOMPSON',   // ✅ v0.4.35
-    'item.rev3x': 'SCOPED REVOLVER 3×',   // ✅ v0.4.36
     'item.ammo': 'AMMO',
     'hint.emptyMag': 'Cylinder empty — press R to reload',
     'hint.noAmmo': 'No ammo — look in MILITARY (green) crates',
@@ -716,8 +712,6 @@ window.BrixI18N = (function () {
     'wep.ak': 'Kalash (AK)',
     'wep.shotgun': 'Shotgun',
     'wep.thompson': 'Thompson',   // ✅ v0.4.35
-    'wep.rev3x': 'Scoped Revolver 3×',   // ✅ v0.4.36
-    'wep.mace': 'Mace',
     'wep.c4': 'C4',   // ✅ v0.4.40
     'death.hs': ' · HEADSHOT',   // ✅ v0.4.40 hitmarkers: death screen tag
     'loot.title': 'CRATE',

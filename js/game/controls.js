@@ -13,23 +13,24 @@ window.BrixControls = (function () {
   'use strict';
 
   var EYE_HEIGHT = 1.7;
-  /* ✅ v0.5.13 НОВАЯ ФИЗИКА ДВИЖЕНИЯ (по просьбе игрока):
-     — игрок ЧУТЬ МЕДЛЕННЕЕ, бег — ЗАМЕТНО медленнее (10.5 → 7.8);
-     — бег ТОЛЬКО вперёд (W без A/D/S): назад/вбок — только шаг;
-     — В ПОЛЁТЕ (прыжок) WASD не рулит: летишь по инерции, набранной
-       в момент прыжка (прыгнул вперёд — летишь вперёд, от WASD
-       направление не меняется), управление возвращается при
-       приземлении */
-  var WALK_SPEED = 5.2;
-  var SPRINT_SPEED = 7.8;
-  var GRAVITY = 24;
-  var JUMP_SPEED = 8.6;
+  /* ✅ v0.11.0 СКОРОСТЬ КАК В WIPE DAY (просьба игрока — «сделай скорость
+     игрока как в этой игре»): шаг 2.9, бег 4.8, присед 1.4, прыжок 6.4,
+     гравитация 20. Плюс ПЛАВНОЕ УСКОРЕНИЕ (экспоненциальный выход на
+     целевую скорость 11/с на земле и 2.2/с в воздухе — как в Wipe Day):
+     персонаж больше не «дёргается» с места */
+  var WALK_SPEED = 2.9;
+  var SPRINT_SPEED = 4.8;
+  var GRAVITY = 20;
+  var JUMP_SPEED = 6.4;
+  var ACCEL_GROUND = 11;   // скорость сглаживания скорости на земле (1/с)
+  var ACCEL_AIR = 2.2;     // в воздухе руля слабее
+  var ADS_SPEED_MUL = 0.65; // ✅ v0.11.0: при прицеливании — 65% скорости (Wipe Day)
   var PLAYER_RADIUS = 0.35; // «толщина» игрока для коллайдеров (v0.2.9)
   /* ✅ v0.4.28 ПРИСЕД НА C (как в Rust): C — переключатель. Глаза 1.7 → 1.05,
      скорость 3 м/с (бег недоступен, прыжок заблокирован). Флаг едет в
      состоянии (st.c) — чужие игроки видят присевшего (модель ниже и приземистей) */
   var CROUCH_EYE = 1.05;    // высота глаз в приседе, м
-  var CROUCH_SPEED = 3;     // скорость в приседе, м/с
+  var CROUCH_SPEED = 1.4;   // ✅ v0.11.0: скорость в приседе как в Wipe Day, м/с
   /* ✅ v0.4.44 ПАДЕНИЕ С ВЫСОТЫ: раньше при сходе с фундамента/потолка игрок
      МГНОВЕННО телепортировался вниз (ветка «стоит на земле» прижимала y к
      новой высоте земли за один кадр). Теперь сход с края — это НАСТОЯЩЕЕ
@@ -74,6 +75,10 @@ window.BrixControls = (function () {
     this._vy = 0;
     this._grounded = false;
     this._bobPhase = 0;
+    /* ✅ v0.11.0 (Wipe Day): накопитель шагов для ЗВУКА ШАГОВ + сглаженная
+       скорость (плавный разгон/торможение) */
+    this._stepAcc = 0;
+    this._curSpeed = 0;
     this._crouched = false;   // ✅ v0.4.28 присед (C — переключатель)
     this.eyeH = EYE_HEIGHT;   // плавно меняется 1.7 ↔ 1.05
     this._getHeight = getHeight;
@@ -410,6 +415,8 @@ window.BrixControls = (function () {
     var speed = (sprint ? SPRINT_SPEED : WALK_SPEED) * (this.slowFactor || 1) * adminMul;
     // ✅ v0.4.28: в приседе скорость капается (бег недоступен)
     if (this._crouched) speed = Math.min(speed, CROUCH_SPEED);
+    /* ✅ v0.11.0 (Wipe Day): при прицеливании — 65% скорости */
+    if (this.aimMul && this.aimMul < 1) speed *= ADS_SPEED_MUL;
     // ✅ v0.4.41: аналоговое отклонение джойстика — доля полной скорости
     var mag = Math.hypot(fx, fz);
     if (mag > 1) { fx /= mag; fz /= mag; speed *= Math.min(1, mag); }
@@ -449,7 +456,15 @@ window.BrixControls = (function () {
     // по колено в воде — медленнее (✅ v0.4.6: feetY — по палубе фундамента
     // вода под домом не замедляет)
     var floorH = this._getHeight(this.position.x, this.position.z, this.position.y - this.eyeH);
-    if (floorH < 2.9) speed *= 0.55;
+    if (floorH < 2.9) speed *= 0.7;   // ✅ v0.11.0: ~2.0 м/с по воде (как swim в Wipe Day)
+
+    /* ✅ v0.11.0 (Wipe Day): ПЛАВНОЕ УСКОРЕНИЕ — текущая скорость экспоненциально
+       догоняет целевую (быстро на земле, вяло в воздухе). Убирает «мгновенный
+       старт/стоп» — персонаж разгоняется и тормозит как в Wipe Day */
+    var accelK = this._grounded ? ACCEL_GROUND : ACCEL_AIR;
+    this._curSpeed += (speed - this._curSpeed) * Math.min(1, accelK * dt);
+    var moveSpeed = moving ? this._curSpeed : 0;
+    if (!moving) this._curSpeed = moveSpeed;   // остановились — гасим накопленную скорость
 
     /* ✅ v0.5.13: горизонтальный шаг — ТОЛЬКО на земле. В полёте
        (прыжок/падение) WASD НЕ рулит: летишь по инерции, набранной
@@ -470,14 +485,14 @@ window.BrixControls = (function () {
       var feetNow = this.position.y - this.eyeH;
       if (dx !== 0) {
         var oldX = this.position.x;
-        this.position.x += dx * speed * dt;
+        this.position.x += dx * moveSpeed * dt;
         if (this._boxBlocked(this.position.x, this.position.z, feetNow)) {
           this.position.x = oldX;
         }
       }
       if (dz !== 0) {
         var oldZ = this.position.z;
-        this.position.z += dz * speed * dt;
+        this.position.z += dz * moveSpeed * dt;
         if (this._boxBlocked(this.position.x, this.position.z, feetNow)) {
           this.position.z = oldZ;
         }
@@ -646,16 +661,50 @@ window.BrixControls = (function () {
       this._landK = Math.max(0, this._landK - dt * 2.6);
     }
 
-    // лёгкое покачивание при ходьбе
-    var bob = 0;
+    // ✅ v0.11.0 ПОКОАЧИВАНИЕ И ШАГИ КАК В WIPE DAY: вертикальный боб
+    // |sin| (взгляд «пружинит» на шагах), боковое покачивание и лёгкий
+    // крен камеры, ЗВУК ШАГОВ по поверхности (шаг каждые 1.7/2.2 м).
+    // Именно это убирает ощущение «персонаж летит»
+    var bob = 0, sway = 0, roll = 0;
     if (moving && this._grounded) {
-      this._bobPhase += dt * speed * 1.15;
-      bob = Math.sin(this._bobPhase) * 0.045;
+      this._bobPhase += dt * moveSpeed * 2.1;
+      this._stepAcc += moveSpeed * dt;
+      var stepLen = sprint ? 2.2 : 1.7;
+      if (this._stepAcc >= stepLen) {
+        this._stepAcc = 0;
+        this._playStep(sprint);
+      }
+      bob = Math.abs(Math.sin(this._bobPhase)) * (sprint ? 0.07 : 0.035);
+      sway = Math.sin(this._bobPhase) * (sprint ? 0.024 : 0.014);
+      roll = Math.sin(this._bobPhase) * (sprint ? 0.011 : 0.007);
+    } else {
+      this._stepAcc = 0;
     }
     var landDip = Math.sin(this._landK * Math.PI) * 0.22;   // 0 → 0.22 → 0
 
-    camera.position.set(this.position.x, this.position.y + bob - landDip, this.position.z);
-    camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    /* боковое покачивание — вдоль ВЕКТОРА ВПРАВО камеры (cos yaw, -sin yaw) */
+    var swX = Math.cos(this.yaw) * sway;
+    var swZ = -Math.sin(this.yaw) * sway;
+    camera.position.set(this.position.x + swX, this.position.y + bob - landDip, this.position.z + swZ);
+    camera.rotation.set(this.pitch, this.yaw, roll, 'YXZ');
+  };
+
+  /* ✅ v0.11.0 ЗВУК ШАГА (порт SFX.step из Wipe Day, синтез без сэмплов):
+     поверхность — по террейну (песок/снег/трава) + дорога (гравий) */
+  FpsController.prototype._playStep = function (run) {
+    if (window.BrixSfx && BrixSfx.step) {
+      var surf = 'grass';
+      try {
+        if (window.BrixRoad && BrixRoad.near &&
+            BrixRoad.near(this.position.x, this.position.z, 2.6)) surf = 'gravel';
+        else if (window.BrixTerrain && BrixTerrain.surfaceAt) {
+          var s = BrixTerrain.surfaceAt(this.position.x, this.position.z);
+          if (s === 1) surf = 'sand';
+          else if (s === 2) surf = 'snow';
+        }
+      } catch (eStep) {}
+      BrixSfx.step(surf, run ? 1 : 0.6);
+    }
   };
 
   FpsController.prototype.dispose = function () {

@@ -53,26 +53,20 @@ window.BrixWorkbench = (function () {
       icon: 'assets/icons/syringe.png', cost: 20, p: 'ironAxe', x: 410, y: 410,
       desc: '+40 ХП за укол. Игла и корпус из металлолома и метал фрагментов.' },
 
-    // --- ВЕТКА 2: КОМПОНЕНТЫ И БЛИЖНИЙ БОЙ (труба → пружина → булава) ---
+    // --- ВЕТКА 2: КОМПОНЕНТЫ И БЛИЖНИЙ БОЙ (труба → пружина) ---
     { id: 'pipe', name: 'Труба', cat: 'comp',
       icon: 'assets/icons/pipe.png', cost: 10, p: null, x: 110, y: 595,
-      desc: 'Основа любого ствола: калаш, томпсон, дробовик и карабин без неё никак.' },
+      desc: 'Основа любого ствола: калаш, томпсон и дробовик без неё никак.' },
     { id: 'spring', name: 'Пружина', cat: 'comp',
       icon: 'assets/icons/spring.png', cost: 10, p: 'pipe', x: 260, y: 780,
-      desc: 'УСМ и затвор: нужна калашу, томпсону, дробовику и оптике карабина.' },
-    { id: 'mace', name: 'Булава', cat: 'comp',
-      icon: 'assets/icons/mace.png', cost: 25, p: 'spring', x: 410, y: 965,
-      desc: 'Тяжёлая, ОДНОУДАРНАЯ в голову (97). Ломает постройки по 30 хп.' },
+      desc: 'УСМ и затвор: нужна калашу, томпсону и дробовику.' },
 
-    // --- ВЕТКА 3: ОРУЖИЕ (револьвер → карабин → дробовик → томпсон → калаш) ---
+    // --- ВЕТКА 3: ОРУЖИЕ (револьвер → дробовик → томпсон → калаш) ---
     { id: 'revolver', name: 'Револьвер', cat: 'weapon',
       icon: 'assets/icons/revolver.png', cost: 30, p: null, x: 880, y: 40,
-      desc: 'Шесть патронов, надёжный спутник новичка. База для карабина.' },
-    { id: 'rev3x', name: 'Револьвер-карабин 3×', cat: 'weapon',
-      icon: 'assets/icons/revolver3x.png', cost: 75, p: 'revolver', x: 1030, y: 225,
-      desc: 'Переделка револьвера: длинный ствол и оптика 3×.' },
+      desc: 'Шесть патронов, надёжный спутник новичка.' },
     { id: 'shotgun', name: 'Дробовик', cat: 'weapon',
-      icon: 'assets/icons/shotgun.png', cost: 50, p: 'rev3x', x: 1180, y: 410,
+      icon: 'assets/icons/shotgun.png', cost: 50, p: 'revolver', x: 1180, y: 410,
       desc: 'Дробь в упор решает. Две трубы, пружина и метал.' },
     { id: 'thompson', name: 'Томпсон', cat: 'weapon',
       icon: 'assets/icons/thompson.png', cost: 75, p: 'shotgun', x: 1330, y: 595,
@@ -84,7 +78,7 @@ window.BrixWorkbench = (function () {
     // --- ВЕТКА 4: БОЕПРИПАСЫ И ВЗРЫВЧАТКА (от своих стволов) ---
     { id: 'ammoPistol', name: 'Патроны (пистолетные)', cat: 'ammo',
       icon: 'assets/icons/ammo_pistol.png', cost: 15, p: 'revolver', x: 1780, y: 225,
-      desc: '12 пороха + 4 фрагмента → 24 патрона. Для револьвера и карабина.' },
+      desc: '12 пороха + 4 фрагмента → 24 патрона. Для револьвера.' },
     { id: 'shotgunShell', name: 'Патрон дробовика', cat: 'ammo',
       icon: 'assets/icons/shotgun_shell.png', cost: 15, p: 'shotgun', x: 1780, y: 410,
       desc: '4 пороха + 6 метал фрагментов → 2 патрона. Без изучения дробовик беззащитен.' },

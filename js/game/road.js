@@ -42,7 +42,7 @@ window.BrixRoad = (function () {
     [-195, 198], [-255, 135], [-300, 70]
   ];
 
-  var WIDTH = 3.8;       // ширина дороги, м (v0.4.40: было 3.2)
+  var WIDTH = 5.2;       // ✅ v0.11.0: ширина как в Wipe Day (hw 2.9 → 5.2 м), м
   var LIFT = 0.07;       // над рельефом, м (иначе полосит z-fighting)
   var SAMPLES = 1100;    // точек полилинии (шаг ≈ 1.4 м)
 
@@ -130,6 +130,51 @@ window.BrixRoad = (function () {
   var C_LIGHT = [0.796, 0.713, 0.502]; // 0xcbB680 светлая выбитая пыль
   var C_RED = [0.631, 0.416, 0.255];   // 0xa16a41 рыжеватая глина
   var C_EDGE = [0.439, 0.427, 0.271];  // 0x706d45 смесь с травой (края)
+
+  /* ✅ v0.11.0 ТЕКСТУРА ДОРОГИ (порт TEX.road из Wipe Day):
+     поперечный градиент прозрачности (МЯГКИЕ КРАЯ — дорога «врастает»
+     в луг без жёсткой линии), гравийные крошки, ДВЕ ТЁМНЫЕ КОЛЕИ
+     (на 1/3 и 2/3 ширины) и травинки по центральной оси */
+  function roadTexture() {
+    var w = 128, h = 256;
+    var c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    var g = c.getContext('2d');
+    g.clearRect(0, 0, w, h);
+    var grd = g.createLinearGradient(0, 0, w, 0);
+    grd.addColorStop(0, 'rgba(112,98,74,0)');
+    grd.addColorStop(0.14, 'rgba(112,98,74,.9)');
+    grd.addColorStop(0.5, 'rgba(120,106,80,1)');
+    grd.addColorStop(0.86, 'rgba(112,98,74,.9)');
+    grd.addColorStop(1, 'rgba(112,98,74,0)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, w, h);
+    for (var i = 0; i < 1400; i++) {
+      var x = 14 + Math.random() * (w - 28), y = Math.random() * h, v = Math.random();
+      g.fillStyle = v < 0.5 ? 'rgba(70,62,48,.55)' : v < 0.8 ? 'rgba(160,148,122,.5)' : 'rgba(95,90,82,.6)';
+      var r = 0.6 + Math.random() * 1.8;
+      g.fillRect(x, y, r, r);
+    }
+    [0.33, 0.67].forEach(function (cx) {
+      var rg = g.createLinearGradient(cx * w - 10, 0, cx * w + 10, 0);
+      rg.addColorStop(0, 'rgba(60,50,38,0)');
+      rg.addColorStop(0.5, 'rgba(60,50,38,.45)');
+      rg.addColorStop(1, 'rgba(60,50,38,0)');
+      g.fillStyle = rg;
+      g.fillRect(cx * w - 10, 0, 20, h);
+    });
+    g.fillStyle = 'rgba(90,120,50,.35)';
+    for (var k = 0; k < 120; k++) {
+      var gx = w * 0.5 + (Math.random() - 0.5) * 12, gy = Math.random() * h;
+      g.fillRect(gx, gy, 1.5, 3 + Math.random() * 4);
+    }
+    var t = new THREE.CanvasTexture(c);
+    t.wrapS = THREE.ClampToEdgeWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    if (THREE.SRGBColorSpace !== undefined) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    return t;
+  }
 
   var PTS = null;        // [{x, z}] — сглаженный путь (открытый Catmull-Rom)
 
@@ -264,9 +309,29 @@ window.BrixRoad = (function () {
     for (var j = 0; j < n * 3; j++) nrm[j * 3 + 1] = 1;
     geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
 
+    /* ✅ v0.11.0 (Wipe Day): UV-лента — поперёк 0..1 (колеи текстуры
+       точно на 1/3 и 2/3 ширины), вдоль — накопленная дистанция/7 м */
+    var uv = new Float32Array(n * 3 * 2);
+    var vAcc = 0;
+    for (var q = 0; q < n; q++) {
+      if (q > 0) {
+        var ddx = pts[q].x - pts[q - 1].x, ddz = pts[q].z - pts[q - 1].z;
+        vAcc += Math.sqrt(ddx * ddx + ddz * ddz) / 7;
+      }
+      for (var bandU = 0; bandU < 3; bandU++) {
+        var uu = bandU === 0 ? 0 : (bandU === 1 ? 0.5 : 1);
+        var uo = (q * 3 + bandU) * 2;
+        uv[uo] = uu; uv[uo + 1] = vAcc;
+      }
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+
     var mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,          // цвет ЗАДАЁТ вершина (много тонов)
       vertexColors: true,
+      map: roadTexture(),       /* ✅ v0.11.0: колеи/крошка/мягкие края (Wipe Day) */
+      transparent: true,
+      depthWrite: false,
       roughness: 1, metalness: 0,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     });
@@ -274,6 +339,7 @@ window.BrixRoad = (function () {
     mesh.receiveShadow = true;
     mesh.castShadow = false;
     mesh.frustumCulled = false;
+    mesh.renderOrder = 1;      /* поверх террейна, до прозрачных объектов */
     mesh.userData.isRoad = true;
     scene.add(mesh);
     return {
@@ -281,6 +347,7 @@ window.BrixRoad = (function () {
       dispose: function () {
         scene.remove(mesh);
         geo.dispose();
+        if (mat.map) mat.map.dispose();
         mat.dispose();
       }
     };

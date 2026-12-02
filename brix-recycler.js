@@ -52,8 +52,6 @@ const RECYCLE = {
   shotgun:      { time: 10, batch: 1 },
   thompson:     { time: 12, batch: 1 },
   rifleAk:      { time: 15, batch: 1 },
-  rev3x:        { time: 12, batch: 1 },
-  mace:         { time: 8,  batch: 1 },
   c4:           { time: 12, batch: 1 },
   /* ✅ v0.9.3 КОРПУСА: берданка и АК — по 8 метал фрагментов */
   berdanaBody:  { time: 6,  batch: 1 },
@@ -72,8 +70,6 @@ const REC_OUT = {
   shotgun:      { pipe: 1, metal: 20, spring: 1 },
   thompson:     { pipe: 1, scrap: 15, metal: 12, spring: 1 },
   rifleAk:      { pipe: 1, rifleBody: 1, scrap: 20, spring: 1 },
-  rev3x:        { revolver: 1, pipe: 1, spring: 1, metal: 10 },
-  mace:         { wood: 15, metal: 12, scrap: 5 },
   c4:           { gunpowder: 50, scrap: 12, metal: 7 },
   /* ✅ v0.9.3: корпуса — по 8 метал фрагментов за штуку */
   berdanaBody:  { metal: 8 },

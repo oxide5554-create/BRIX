@@ -45,6 +45,129 @@ window.BrixMiniMenu = (function () {
   var mapBuilding = false;
   var markerImg = null;     // иконка игрока БЕЗ белого фона (canvas)
 
+  /* ============================================================
+     ✅ v0.11.0 МЕТКИ НА КАРТЕ (порт из Wipe Day — «3 штуки, как в этой
+     игре»): ПКМ по карте — поставить/снять метку (повторный клик ближе
+     14 м — снять). Метки видны НА КАРТЕ (флажки с номером) и ПРЯМО В
+     МИРЕ (проекция на экран + расстояние). Хранятся в localStorage
+     ============================================================ */
+  var MARKERS = [];
+  var MARK_COL = ['#ffd24a', '#4fd0ff', '#ff6fb0'];   // 3 цвета, как в Wipe Day
+  var MARK_MAX = 3;
+  var MARK_STORE = 'brix_markers_v1';
+  var mkPool = [];          // DOM-элементы меток в мире
+  var mkHost = null;        // слой проекций
+
+  function markersSave() {
+    try {
+      localStorage.setItem(MARK_STORE, JSON.stringify(
+        MARKERS.map(function (m) { return [Math.round(m.x), Math.round(m.z), MARK_COL.indexOf(m.c)]; }))); 
+    } catch (eM) {}
+  }
+  function markersLoad() {
+    try {
+      var a = JSON.parse(localStorage.getItem(MARK_STORE) || '[]');
+      MARKERS.length = 0;
+      if (Array.isArray(a)) {
+        for (var i = 0; i < a.length && i < MARK_MAX; i++) {
+          if (Array.isArray(a[i]) && isFinite(+a[i][0]) && isFinite(+a[i][1])) {
+            MARKERS.push({ x: +a[i][0], z: +a[i][1], c: MARK_COL[Math.min(Math.max((+a[i][2]) | 0, 0), MARK_COL.length - 1)] });
+          }
+        }
+      }
+    } catch (eL) {}
+  }
+  markersLoad();
+
+  /** поставить/снять метку в мировых координатах (ПКМ на карте) */
+  function addMarker(x, z) {
+    var near = -1;
+    for (var i = 0; i < MARKERS.length; i++) {
+      if (Math.hypot(MARKERS[i].x - x, MARKERS[i].z - z) < 14) { near = i; break; }
+    }
+    if (near >= 0) {
+      MARKERS.splice(near, 1);
+      markersSave();
+      if (window.BrixToast) BrixToast.toast({ description: 'Метка снята' });
+      return;
+    }
+    if (MARKERS.length >= MARK_MAX) MARKERS.shift();   // как в Wipe Day: FIFO
+    var used = {};
+    MARKERS.forEach(function (m) { used[m.c] = 1; });
+    var col = MARK_COL[0];
+    for (var c = 0; c < MARK_COL.length; c++) { if (!used[MARK_COL[c]]) { col = MARK_COL[c]; break; } }
+    var T = window.BrixTerrain;
+    var HALF = T ? T.WORLD_HALF : 1000;
+    MARKERS.push({ x: Math.max(-HALF, Math.min(HALF, x)), z: Math.max(-HALF, Math.min(HALF, z)), c: col });
+    markersSave();
+    if (window.menuAudio) menuAudio.click();
+    if (window.BrixToast) BrixToast.toast({ description: 'Метка поставлена · ПКМ ещё раз, чтобы снять' });
+  }
+
+  /** флажок метки на canvas карты (форма как в Wipe Day) */
+  function drawMarkerPin(ctx, x, y, r, col, label) {
+    ctx.save();
+    ctx.fillStyle = col;
+    ctx.strokeStyle = 'rgba(0,0,0,.8)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r * 1.6);
+    ctx.lineTo(x + r, y - r * 0.4);
+    ctx.lineTo(x, y + r * 0.9);
+    ctx.lineTo(x - r, y - r * 0.4);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#111';
+    ctx.font = '700 ' + Math.max(8, Math.round(r * 1.1)) + 'px Oswald, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x, y - r * 0.15);
+    ctx.restore();
+  }
+
+  /** ✅ v0.11.0: проекция меток В МИР — DOM-элементы с номером и дистанцией.
+      Вызывается из игрового цикла gameworld.js каждый кадр */
+  function updateWorldTags(camera, pos) {
+    if (!window.THREE) return;
+    if (!mkHost) {
+      mkHost = document.createElement('div');
+      mkHost.style.cssText = 'position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:5;';
+      document.body.appendChild(mkHost);
+    }
+    var playing = window.BrixGame && BrixGame.state && BrixGame.state.phase === 'playing';
+    var n = 0;
+    if (playing && pos && camera) {
+      var v = new THREE.Vector3(0, 0, 0);
+      for (var i = 0; i < MARKERS.length; i++) {
+        var m = MARKERS[i];
+        var T = window.BrixTerrain;
+        var gy = (T && T.meshHeightAt) ? (T.meshHeightAt(m.x, m.z) || 0) : 0;
+        v.set(m.x, Math.max(gy, 0) + 2.5, m.z);
+        v.project(camera);
+        if (v.z > 1) continue;
+        var d = Math.round(Math.hypot(m.x - pos.x, m.z - pos.z));
+        var sx = Math.max(20, Math.min(window.innerWidth - 20, (v.x + 1) / 2 * window.innerWidth));
+        var sy = Math.max(30, Math.min(window.innerHeight - 30, (1 - v.y) / 2 * window.innerHeight));
+        var el = mkPool[n];
+        if (!el) {
+          el = document.createElement('div');
+          el.style.cssText = 'position:absolute;transform:translate(-50%,-100%);font:800 13px Oswald,Arial Narrow,sans-serif;letter-spacing:.04em;white-space:nowrap;text-shadow:0 1px 2px #000,0 0 3px #000;padding-top:14px;';
+          /* «булавка» — ромб над текстом, как в Wipe Day (.mk::before) */
+          el.innerHTML = '<i style="position:absolute;left:50%;top:0;width:9px;height:9px;margin-left:-4.5px;background:currentColor;transform:rotate(45deg);box-shadow:0 0 0 2px rgba(0,0,0,.7);"></i><b style="position:relative;font-weight:800"></b>';
+          mkHost.appendChild(el);
+          mkPool.push(el);
+        }
+        n++;
+        var label = (i + 1) + ' · ' + d + ' м';
+        if (el._t !== label) { el._t = label; el.lastChild.textContent = label; }
+        el.style.display = 'block';
+        el.style.left = sx + 'px';
+        el.style.top = sy + 'px';
+        el.style.color = m.c;
+      }
+    }
+    for (var k = n; k < mkPool.length; k++) mkPool[k].style.display = 'none';
+  }
+
   /* ✅ v0.4.4: окошко подтверждения выхода «Вы точно хотите выйти?» */
   var quitRoot = null;
   var quitOpen = false;
@@ -194,6 +317,28 @@ window.BrixMiniMenu = (function () {
     /* touch-action: none — чтобы страница не скроллилась пальцем */
     cv.style.touchAction = 'none';
     cv.style.cursor = 'grab';
+
+    /* ✅ v0.11.0 МЕТКИ: ПКМ по карте — поставить/снять метку (Wipe Day).
+       Координаты переводятся той же формулой, что рисует drawMap */
+    cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    cv.addEventListener('pointerdown', function (e) {
+      if (e.button !== 2) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      var T = window.BrixTerrain;
+      var HALF = T ? T.WORLD_HALF : 1000;
+      var WORLD = HALF * 2;
+      var vw = mapRoot.clientWidth || window.innerWidth;
+      var vh = mapRoot.clientHeight || window.innerHeight;
+      var mapS = Math.min(vw, vh) * 0.72 * (mapView.zoom / 100);
+      var k = mapS / WORLD;
+      var mx = vw / 2 - (mapView.cx + HALF) * k;
+      var my = vh / 2 - (mapView.cz + HALF) * k;
+      var wx = (e.clientX - mx) / k - HALF;
+      var wz = (e.clientY - my) / k - HALF;
+      addMarker(wx, wz);
+      if (mapOpen) drawMap();
+    }, true);
   }
 
   /* ============================================================
@@ -769,6 +914,41 @@ window.BrixMiniMenu = (function () {
     ctx.textAlign = 'left';
     ctx.fillText('BRIX', 18, vh - 18);
 
+    /* ✅ v0.11.0 МЕТКИ ИГРОКА: флажки 1–3 (порт из Wipe Day) */
+    for (var mi = 0; mi < MARKERS.length; mi++) {
+      var mk = MARKERS[mi];
+      var mkx = mx + ((mk.x + HALF) / (HALF * 2)) * mapS;
+      var mkz = my + ((mk.z + HALF) / (HALF * 2)) * mapS;
+      if (mkx < -20 || mkx > vw + 20 || mkz < -20 || mkz > vh + 20) continue;
+      drawMarkerPin(ctx, mkx, mkz, Math.max(6, mapS / WORLD * 14), mk.c, String(mi + 1));
+    }
+
+    /* ✅ v0.11.0 МАРКЕР АИРДРОПА на карте (как в Wipe Day): красный
+       купол парашюта над ящиком — виден и в полёте, и на земле */
+    if (window.BrixAirdrop && BrixAirdrop.dropsList) {
+      var ads = BrixAirdrop.dropsList();
+      for (var ai = 0; ai < ads.length; ai++) {
+        var ad = ads[ai];
+        var adx = mx + ((ad.x + HALF) / (HALF * 2)) * mapS;
+        var adz = my + ((ad.z + HALF) / (HALF * 2)) * mapS;
+        if (adx < -20 || adx > vw + 20 || adz < -20 || adz > vh + 20) continue;
+        var ar = Math.max(6, mapS / WORLD * 14);
+        ctx.save();
+        ctx.fillStyle = '#d2452e';
+        ctx.strokeStyle = 'rgba(0,0,0,.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(adx, adz - ar * 0.3, ar, Math.PI, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#ebe6da';
+        ctx.fillRect(adx - ar * 0.42, adz + ar * 0.15, ar * 0.84, ar * 0.7);
+        ctx.restore();
+        ctx.fillStyle = 'rgba(255,224,204,.95)';
+        ctx.font = '600 9px Oswald, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText('АИРДРОП', adx, adz + ar + 2);
+      }
+    }
+
     // игрок: маленькая иконка БЕЗ фона, точно под игроком,
     // острым концом ВПЕРЁД по направлению взгляда
     var pos = opts && opts.getPos ? opts.getPos() : null;
@@ -889,6 +1069,12 @@ window.BrixMiniMenu = (function () {
       cancelQuit();
       closeAll();
       opts = null;
-    }
+      if (mkHost) { mkHost.parentNode && mkHost.parentNode.removeChild(mkHost); mkHost = null; }
+      mkPool.length = 0;
+    },
+    /* ✅ v0.11.0: метки — API для игрового цикла (проекция в мир) */
+    updateWorldTags: updateWorldTags,
+    addMarker: addMarker,
+    markers: function () { return MARKERS; }
   };
 })();

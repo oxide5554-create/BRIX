@@ -92,25 +92,10 @@ window.BrixItems = {
     id: 'thompson', name: 'Томпсон', nameEn: 'Thompson',
     icon: BrixAx('assets/icons/thompson.png'), stackable: false, tool: 'smg'
   },
-  /* ✅ v0.4.36 РЕВОЛЬВЕР-КАРАБИН 3× (снайперский, модель пользователя
-     crafted_revolver_carabine.glb): револьвер со встроенной оптикой —
-     ПКМ открывает прицел 3× с хорошим приближением и суперточностью;
-     урон 45 (3 выстрела = убийство), барабан 6, кулдаун 0.9 с;
-     хват/звук как у револьвера (звук чуть тяжелее); в слоте показывает
-     остаток барабана (0–6) — slot.mag, как у револьвера */
-  rev3x: {
-    id: 'rev3x', name: 'Револьвер-карабин 3×', nameEn: 'Scoped Revolver 3×',
-    icon: BrixAx('assets/icons/revolver3x.png'), stackable: false, tool: 'rev3x'
-  },
-  /* ✅ v0.4.40 БУЛАВА (модель пользователя rusted_mace_-_fantasy_weapon.glb
-     → assets/models/mace.glb): тяжёлое оружие ближнего боя — ДОЛГИЙ замах
-     (~1.2 с до удара) но ОГРОМНЫЙ урон: в голову 97 (почти всегда насмерть),
-     в тело 49; по постройкам — 2 хп за удар; бочка ломается с одного удара;
-     держится как топор. Иконка — рендер самой модели (мэйкскрин) */
-  mace: {
-    id: 'mace', name: 'Булава', nameEn: 'Mace',
-    icon: BrixAx('assets/icons/mace.png'), stackable: false, tool: 'mace'
-  },
+  /* ✅ УДАЛЕНО ИЗ ИГРЫ: «Револьвер-карабин 3×» (rev3x) и «Булава» (mace).
+     Предметы вырезаны полностью: крафт, лут, магазин, арена, скины,
+     модели в руках и серверные таблицы. Старые слоты с ними
+     просто пропускаются (BrixItems[id] === undefined) */
   /* ✅ v0.4.41 С4 (модель пользователя C4.glb → assets/models/c4.glb):
      взрывчатка. В руках — ПО ЦЕНТРУ, обе руки держат блок ЗА БОКА
      (полностью заняты). ЛКМ — бросок с физикой: летит по дуге,
@@ -478,7 +463,7 @@ window.BrixInventory = (function () {
      Скинутые стакаются ТОЛЬКО с одинаковым скином (С4 «Бомбический
      подарок» не смешивается с обычной С4); у нестакуемого каждый
      ствол — свой слот со своим slot.skin */
-  Inventory.GUN_MAG_MAX = { revolver: 6, shotgun: 2, rifle: 30, smg: 30, rev3x: 6 };
+  Inventory.GUN_MAG_MAX = { revolver: 6, shotgun: 2, rifle: 30, smg: 30 };
 
   Inventory.prototype.addItem = function (itemId, count, mag, skin) {
     count = count || 1;
@@ -524,10 +509,8 @@ window.BrixInventory = (function () {
           /* ✅ v0.4.60: скин-«костюм» прикрепляется к слоту */
           if (skin) this.slots[j].skin = skin;
           /* ✅ v0.4.35: томпсон (tool 'smg') тоже с обоймой */
-          /* ✅ v0.4.36: револьвер-карабин (tool 'rev3x') — тоже */
           if (item.tool === 'revolver' || item.tool === 'shotgun' ||
-              item.tool === 'rifle' || item.tool === 'smg' ||
-              item.tool === 'rev3x') {
+              item.tool === 'rifle' || item.tool === 'smg') {
             /* ✅ v0.4.54: обойма приходит ВМЕСТЕ с оружием (труп/сохранение) —
                уходит в ПЕРВЫЙ добавленный ствол, остальные — 0 */
             this.slots[j].mag = mag;
@@ -660,10 +643,8 @@ window.BrixInventory = (function () {
       // ✅ v0.4.19: то же у ДРОБОВИКА (0–2)
       // ✅ v0.4.21: то же у КАЛАША (0–30)
       // ✅ v0.4.35: то же у ТОМПСОНА (0–30)
-      // ✅ v0.4.36: то же у РЕВОЛЬВЕРА-КАРАБИНА 3× (0–6)
       if (slot.item.tool === 'revolver' || slot.item.tool === 'shotgun' ||
-          slot.item.tool === 'rifle' || slot.item.tool === 'smg' ||
-          slot.item.tool === 'rev3x') {
+          slot.item.tool === 'rifle' || slot.item.tool === 'smg') {
         inner += '<span class="bx-mag' + (!slot.mag ? ' empty' : '') + '">' +
           (slot.mag || 0) + '</span>';
       }
