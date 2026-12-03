@@ -176,9 +176,12 @@ window.BrixLighthouse = (function () {
       });
       scene.add(group);
       /* ✅ v0.13.0 OPT (FPS): маяк статичен — матрицы не пересчитываем
-         (frustumCulled=false у его мешей остался: без него маяк пропадал) */
-      group.traverse(function (o) { o.matrixAutoUpdate = false; });
+         (frustumCulled=false у его мешей остался: без него маяк пропадал).
+         ✅ ФИКС «ВСЕ ЛОКАЦИИ СЪЕХАЛИСЬ В (0,0)»: матрицы — ДО заморозки
+         (при matrixAutoUpdate=false updateMatrixWorld() локальные матрицы
+         НЕ составляет), иначе маяк рисовался бы в (0,0,0) */
       group.updateMatrixWorld(true);
+      group.traverse(function (o) { o.matrixAutoUpdate = false; });
       inited = true;
       if (yieldProgress) return yieldProgress(0.3).then(function () {
         return { boxes: boxes, colliders: colliders };

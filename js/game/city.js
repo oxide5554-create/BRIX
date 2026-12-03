@@ -1378,9 +1378,13 @@ window.BrixCity = (function () {
     scene.add(parts.group);
     /* ✅ v0.13.0 OPT (FPS): город СТАТИЧЕН — выключаем пересчёт матриц
        у всех его объектов (renderer больше не обходит их каждый кадр,
-       ~сотни Object3D) */
-    parts.group.traverse(function (o) { o.matrixAutoUpdate = false; });
+       ~сотни Object3D).
+       ✅ ФИКС «ВСЕ ЛОКАЦИИ СЪЕХАЛИСЬ В (0,0)»: матрицы считаем ДО
+       заморозки! updateMatrixWorld(true) при matrixAutoUpdate=false НЕ
+       вызывает updateMatrix() — локальные матрицы оставались identity,
+       весь город рисовался в (0,0,0), хотя коллайдеры стояли на местах */
     parts.group.updateMatrixWorld(true);
+    parts.group.traverse(function (o) { o.matrixAutoUpdate = false; });
     groupRef = parts.group;
     for (var i = 0; i < parts.group.children.length; i++) {
       var ch = parts.group.children[i];

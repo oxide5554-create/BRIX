@@ -749,9 +749,13 @@ window.BrixBarn = (function () {
       parts.group.position.set(s.x, gy, s.z);
       parts.group.rotation.y = s.rot;
       scene.add(parts.group);
-      /* ✅ v0.13.0 OPT (FPS): амбар статичен — матрицы не пересчитываем */
-      parts.group.traverse(function (o) { o.matrixAutoUpdate = false; });
+      /* ✅ v0.13.0 OPT (FPS): амбар статичен — матрицы не пересчитываем.
+         ✅ ФИКС «ВСЕ ЛОКАЦИИ СЪЕХАЛИСЬ В (0,0)»: сначала считаем матрицы
+         (пока matrixAutoUpdate ещё включён), потом замораживаем — при
+         выключенном autoUpdate updateMatrixWorld() локальные матрицы НЕ
+         составляет, и амбар рисовался в (0,0,0) вместо своего места */
       parts.group.updateMatrixWorld(true);
+      parts.group.traverse(function (o) { o.matrixAutoUpdate = false; });
       groups.push(parts.group);
       geosAll.push.apply(geosAll, parts.geos);
       matsAll.push.apply(matsAll, parts.mats);
