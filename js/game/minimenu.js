@@ -57,6 +57,7 @@ window.BrixMiniMenu = (function () {
   var MARK_STORE = 'brix_markers_v1';
   var mkPool = [];          // DOM-элементы меток в мире
   var mkHost = null;        // слой проекций
+  var _tagV = null;         // ✅ v0.13.0 OPT: переиспользуемый вектор проекции
 
   function markersSave() {
     try {
@@ -136,17 +137,23 @@ window.BrixMiniMenu = (function () {
     var playing = window.BrixGame && BrixGame.state && BrixGame.state.phase === 'playing';
     var n = 0;
     if (playing && pos && camera) {
-      var v = new THREE.Vector3(0, 0, 0);
+      /* ✅ v0.13.0 OPT: один переиспользуемый Vector3 (был новый на кадр),
+         высота маркера кэшируется (рельеф не меняется), left/top/display/
+         color пишутся только при изменении — стоя на месте все кадры были
+         одинаковыми и дёргали style recalc */
+      if (!_tagV) _tagV = new THREE.Vector3(0, 0, 0);
+      var v = _tagV;
       for (var i = 0; i < MARKERS.length; i++) {
         var m = MARKERS[i];
         var T = window.BrixTerrain;
-        var gy = (T && T.meshHeightAt) ? (T.meshHeightAt(m.x, m.z) || 0) : 0;
+        var gy = (m._gy !== undefined) ? m._gy :
+          (m._gy = (T && T.meshHeightAt) ? (T.meshHeightAt(m.x, m.z) || 0) : 0);
         v.set(m.x, Math.max(gy, 0) + 2.5, m.z);
         v.project(camera);
         if (v.z > 1) continue;
         var d = Math.round(Math.hypot(m.x - pos.x, m.z - pos.z));
-        var sx = Math.max(20, Math.min(window.innerWidth - 20, (v.x + 1) / 2 * window.innerWidth));
-        var sy = Math.max(30, Math.min(window.innerHeight - 30, (1 - v.y) / 2 * window.innerHeight));
+        var sx = Math.round(Math.max(20, Math.min(window.innerWidth - 20, (v.x + 1) / 2 * window.innerWidth)));
+        var sy = Math.round(Math.max(30, Math.min(window.innerHeight - 30, (1 - v.y) / 2 * window.innerHeight)));
         var el = mkPool[n];
         if (!el) {
           el = document.createElement('div');
@@ -159,13 +166,15 @@ window.BrixMiniMenu = (function () {
         n++;
         var label = (i + 1) + ' · ' + d + ' м';
         if (el._t !== label) { el._t = label; el.lastChild.textContent = label; }
-        el.style.display = 'block';
-        el.style.left = sx + 'px';
-        el.style.top = sy + 'px';
-        el.style.color = m.c;
+        if (el._sx !== sx) { el._sx = sx; el.style.left = sx + 'px'; }
+        if (el._sy !== sy) { el._sy = sy; el.style.top = sy + 'px'; }
+        if (el._c !== m.c) { el._c = m.c; el.style.color = m.c; }
+        if (el._vis !== 1) { el._vis = 1; el.style.display = 'block'; }
       }
     }
-    for (var k = n; k < mkPool.length; k++) mkPool[k].style.display = 'none';
+    for (var k = n; k < mkPool.length; k++) {
+      if (mkPool[k]._vis !== 0) { mkPool[k]._vis = 0; mkPool[k].style.display = 'none'; }
+    }
   }
 
   /* ✅ v0.4.4: окошко подтверждения выхода «Вы точно хотите выйти?» */

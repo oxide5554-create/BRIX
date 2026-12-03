@@ -642,7 +642,9 @@ window.BrixRemotePlayer = (function () {
     g.updateMatrixWorld(true);
     this.arms.R.hand.getWorldPosition(this._tmpV);
     if (this.arms.R.holder) {
-      this.arms.R.holder.position.copy(g.worldToLocal(this._tmpV.clone()));
+      /* ✅ v0.13.0 OPT: без .clone() — worldToLocal мутирует вектор сам,
+         каждый кадр не создаём мусорный Vector3 (GC-паузы) */
+      this.arms.R.holder.position.copy(g.worldToLocal(this._tmpV));
     }
 
     // удар/выстрел/перезарядка: новая фаза меньше прежней (или сменилась

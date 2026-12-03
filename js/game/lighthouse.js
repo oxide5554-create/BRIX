@@ -175,6 +175,10 @@ window.BrixLighthouse = (function () {
         if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; }
       });
       scene.add(group);
+      /* ✅ v0.13.0 OPT (FPS): маяк статичен — матрицы не пересчитываем
+         (frustumCulled=false у его мешей остался: без него маяк пропадал) */
+      group.traverse(function (o) { o.matrixAutoUpdate = false; });
+      group.updateMatrixWorld(true);
       inited = true;
       if (yieldProgress) return yieldProgress(0.3).then(function () {
         return { boxes: boxes, colliders: colliders };

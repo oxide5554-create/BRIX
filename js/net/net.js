@@ -344,6 +344,10 @@ window.BrixNet = (function () {
         // обрабатывает 'bhit' сам и назад не пересылает)
         if (handlers.bhitReq) handlers.bhitReq(msg);
         break;
+      case 'brep':
+        // ✅ v0.13.0 режим вкладок: заявка РЕМОНТА киянкой от другой вкладки
+        if (handlers.brepReq) handlers.brepReq(msg);
+        break;
       /* --- ✅ v0.4.5 БОЙ: звук выстрела/перезарядки, попадания,
              смерти и возрождения (в сервер-режиме рассылает server.js,
              во вкладках — BroadcastChannel) --- */

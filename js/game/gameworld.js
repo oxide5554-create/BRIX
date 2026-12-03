@@ -78,7 +78,10 @@ window.BrixGameWorld = (function () {
   var session = null; // текущий запуск мира
 
   /* ---------- рубка: тайминги из репозитория ---------- */
-  var TOOL_ANIM_DURATION = 0.55; // полная длительность анимации удара (сек)
+  /* ✅ v0.13.0: 0.9 = реальная длительность замаха atk1/atk2 в firstperson.js
+     (стало 0.9, было 0.55 от старой анимации). Кулдаун удара = эта цифра:
+     пока замах не проигрался, новый удар не начинается */
+  var TOOL_ANIM_DURATION = 0.9;  // полная длительность анимации удара (сек)
   var TOOL_HIT_FRAME = 0.18;     // момент hit-frame в анимации (сек)
   var TOOL_RANGE = 3.6;          // дальность удара (м)
   // ✅ v0.2.10 — новая экономика добычи (по просьбе игрока):
@@ -93,7 +96,7 @@ window.BrixGameWorld = (function () {
 
   /* ✅ v0.4.5 РЕВОЛЬВЕР — стрельба, обойма, ПвП:
      0.3 с между выстрелами; обойма 6; урон 20 (5 попаданий = убийство);
-     перезарядка R — 2.2 с: оружие опускается вниз, звук, бег медленный,
+     перезарядка R — 1.8 с (✅ v0.9.5: руки в firstperson.js стали быстрее): оружие опускается вниз, звук, бег медленный,
      стрелять нельзя; ПКМ — прицеливание (точка, прозрачный крестик);
      урон инструментами: железные 10, каменные 5 за удар; ХП игрока 100 */
   var SHOOT_CD = 0.3;        // задержка между выстрелами
@@ -105,7 +108,7 @@ window.BrixGameWorld = (function () {
      (голова — верх модели: выше 1.48 м от ног, с учётом приседа). */
   var REV_DMG = 18;          // урон пули револьвера В ГОЛОВУ (тело 9)
   var MAG_SIZE = 6;          // обойма револьвера
-  var RELOAD_DUR = 2.2;      // длительность перезарядки (= anim в firstperson.js)
+  var RELOAD_DUR = 1.8;      // длительность перезарядки (= anim в firstperson.js; ✅ v0.9.5: 1.8 — руки стали быстрее)
   var RELOAD_SLOW = 0.45;    // множитель скорости во время перезарядки
   /* урон В ГОЛОВУ инструментами за удар: каменный топор 13, каменная кирка 14,
      железные топор/кирка 24 (в тело — половина: 7/7/12/12) */
@@ -129,7 +132,7 @@ window.BrixGameWorld = (function () {
   }
 
   /* ✅ v0.4.19 ДРОБОВИК — стрельба ДРОБЬЮ (по образцу репозитория -glm):
-     обойма 2 (SHOTGUN_MAG_SIZE оттуда), кулдаун 0.9 с, перезарядка 2.6 с;
+     обойма 2 (SHOTGUN_MAG_SIZE оттуда), кулдаун 0.9 с, перезарядка 2.0 с (✅ v0.9.5: быстрее);
      8 дробин конусом. ✅ v0.4.40 урон ПО ДИСТАНЦИИ (по просьбе игрока:
      «в близи сразу убивает, в средней 35 в голову, далеко либо не достоёт
      или по 10 хп»):
@@ -142,7 +145,7 @@ window.BrixGameWorld = (function () {
      Патроны — отдельный предмет shotgunShell (иконка от пользователя) */
   var SG_MAG_SIZE = 2;       // обойма дробовика
   var SG_SHOOT_CD = 0.9;     // задержка между выстрелами
-  var SG_RELOAD_DUR = 2.6;   // длительность перезарядки (= anim reloadSg)
+  var SG_RELOAD_DUR = 2.0;   // длительность перезарядки (= anim reloadSg; ✅ v0.9.5: 2.0 — руки стали быстрее)
   var SG_PELLETS = 8;        // сколько дробин за выстрел
   var SG_PELLET_CLOSE = 13;    // урон дробины в упор (≤10 м) — в обе зоны
   var SG_PELLET_MID_HEAD = 4.5;  // дробина в голову на средней (10–28 м)
@@ -167,7 +170,7 @@ window.BrixGameWorld = (function () {
      В ГОЛОВУ 33 (в тело 17); патроны — отдельный предмет rifleBullet */
   var AK_MAG_SIZE = 30;      // обойма калаша
   var AK_FIRE_CD = 0.10;     // задержка между выстрелами (автоогонь)
-  var AK_RELOAD_DUR = 3.4;   // длительность перезарядки (= звук ak_reload.wav)
+  var AK_RELOAD_DUR = 3.4;   // ✅ v0.14.2 откат: = длительность звука ak_reload.wav
   var AK_DMG = 33;           // урон пули калаша В ГОЛОВУ (тело 17)
 
   /* ✅ v0.4.35 ТОМПСОН (пистолет-пулемёт) — держится как калаш, но
@@ -526,6 +529,8 @@ window.BrixGameWorld = (function () {
     window.BrixHands = hands;   /* ✅ v0.4.47: хук для живой настройки/отладки
        рук из консоли (F12): BrixHands.syringe.root, .currentWeapon,
        .setWeapon('syringe'), .playSyringe() и т.д. */
+    hands.worldScene = scene;   /* ✅ v0.14.0: сцена мира — выпадающий магазин
+       при перезарядке калаша (баллистика в firstperson.update) */
     var decor = null;   // деревья/кусты/камни (из buildDecor)
     var curViewDist = 0;   /* ✅ v0.9.0: применённая дальность прорисовки (0 = ещё не применяли) */
     var terrain = null; // для отсечения ударов через рельеф
@@ -1501,6 +1506,14 @@ window.BrixGameWorld = (function () {
         if (BrixNet.mode !== 'tabs') return;
         objLocalDamage(msg.id, msg.tool || '');
       });
+      // ✅ v0.13.0 режим вкладок: заявка РЕМОНТА от другой вкладки —
+      // хост чинит у себя и раздаёт 'bhp' остальным вкладкам
+      BrixNet.on('brepReq', function (msg) {
+        if (BrixNet.mode !== 'tabs') return;
+        var lr = window.BrixBuilding && BrixBuilding.hammerRepair(msg.id, 40);
+        if (lr && lr.repaired)
+          BrixNet.send({ t: 'bhp', id: lr.id, hp: lr.hp, max: lr.max });
+      });
       // ✅ v0.3.6: счётчик пушит СЕРВЕР — мгновенно для каждого игрока.
       // ✅ v0.4.1: g — сколько из подключённых В ИГРЕ (остальные в меню)
       BrixNet.on('cnt', function (n, g) {
@@ -1969,6 +1982,42 @@ window.BrixGameWorld = (function () {
       BrixNet.sendHit('cactus', null, rec.i, dmg, rec.left, broke, 1);
     }
 
+    /* ✅ v0.13.0 РЕМОНТ КИЯНКОЙ: +40 хп детали постройки, списывая по 4
+       единицы КАЖДОГО материала детали на её текущем уровне (верстак —
+       4 дерева + 4 скраба, деревянная стена — 4 дерева, каменная — 4 камня,
+       металлическая — 4 фрагмента). Полное хп — удар БЕСПЛАТНЫЙ (ничего
+       не списываем). Звук и пыль — по материалу детали, как при ударе.
+       Сеть: в MP ХП — авторитет СЕРВЕРА: клиент списывает ресурсы и шлёт
+       'brep', сервер добавляет +40, раздаёт 'bhp' всем и пишет на диск;
+       в соло/вкладках — hammerRepair применяет сразу */
+    function repairWithHammer(piece, point) {
+      if (!window.BrixBuilding) return;
+      var pi = BrixBuilding.pieceInfo(piece.id);
+      if (!pi) return;
+      if (pi.hp >= pi.max) {           // деталь уже целая — тост, ресурсы целы
+        if (window.BrixHud) BrixHud.toast('Постройка уже целая', 1.5);
+        return;
+      }
+      var res;
+      if (BrixNet.mode === 'server') {
+        res = { paid: BrixBuilding.hammerPay(piece.id) };  // хп придёт с 'bhp'
+        if (res.paid) BrixNet.send({ t: 'brep', id: piece.id });
+      } else {
+        res = BrixBuilding.hammerRepair(piece.id, 40);     // соло/вкладки: сразу
+        if (res && res.repaired)
+          BrixNet.send({ t: 'bhp', id: res.id, hp: res.hp, max: res.max });
+      }
+      if (!res || !res.paid) return;     // не хватило ресурсов — тост уже показан
+      var tier = (pi.tier === undefined || pi.tier === null) ? 1 : pi.tier;
+      BrixSfx.play(tier === 3 ? 'barrelMetalHit' : (tier === 2 ? 'stoneHit' : 'chop1'),
+        { volume: 0.6, jitter: 0.08 });
+      if (window.BrixParticles && point) {
+        var fx = tier === 3 ? BrixParticles.fx.metal
+          : (tier === 2 ? BrixParticles.fx.stone : BrixParticles.fx.wood);
+        fx.call(BrixParticles.fx, { x: point.x, y: point.y, z: point.z });
+      }
+    }
+
     function hitWithTool() {
       // ✅ v0.4.53 ФАКЕЛ: ОН НЕ БЬЁТ — ТОЛЬКО СВЕТИТ (просьба игрока).
       //    Ни замаха, ни звука, ни кулдауна, ни урона: ЛКМ с факелом
@@ -1983,10 +2032,34 @@ window.BrixGameWorld = (function () {
       //    железный топор — один удар atk1;
       //    каменный топор и каменная кирка — два чередующихся замаха (как раньше)
       var kind;
-      if (tool0 === 'ironPickaxe' || tool0 === 'ironAxe') kind = 'atk1';
+      if (tool0 === 'ironPickaxe' || tool0 === 'ironAxe' || tool0 === 'hammer') kind = 'atk1';
       else kind = (swingCounter++ % 2 === 0) ? 'atk1' : 'atk2';
       lastSwingKind = kind;
       hands.triggerSwing(kind);
+      /* ✅ v0.13.0 КУЛДАУН УДАРА = ДЛИТЕЛЬНОСТЬ АНИМАЦИИ: раньше toolCooldown
+         никогда не ставился (проверка на :1978 была мёртвой) — ЛКМ спамилась
+         без ограничений и каждый клик был удар. Теперь замах atk1/atk2
+         (0.9 с) должен ПРОИГРАТЬСЯ целиком, только потом можно бить снова */
+      toolCooldown = TOOL_ANIM_DURATION;
+
+      /* ✅ v0.13.0 КИЯНКА (hammer) — ЛКМ = РЕМОНТ, а не урон: через hit-frame
+         ищем ДЕТАЛЬ ПОСТРОЙКИ и чиним её (см. repairWithHammer). Киянка НЕ
+         бьёт деревья/руду/игроков/бочки и НЕ ломает постройки — только чинит */
+      if (tool0 === 'hammer') {
+        setTimeout(function () {
+          if (cancelled || BrixGame.state.phase !== 'playing') return;
+          raycaster.setFromCamera(screenCenter, camera);
+          raycaster.far = TOOL_RANGE;
+          if (!window.BrixBuilding) return;
+          var bgs = BrixBuilding.hitTargets();
+          if (!bgs.length) return;
+          var rhits = raycaster.intersectObjects(bgs, true);
+          if (!rhits.length || rhits[0].distance > TOOL_RANGE) return;
+          var rp = BrixBuilding.findPiece(rhits[0].object);
+          if (rp) repairWithHammer(rp, rhits[0].point);
+        }, TOOL_HIT_FRAME * 1000);
+        return;
+      }
       /* ✅ v0.9.8: звук замаха «как у дерева» УБРАН по просьбе игрока —
          раньше chop2 играл на КАЖДОМ замахе (даже в воздух, до проверки
          попадания). Реальные звуки остались: дерево — chop1 в hitTree,
@@ -2982,7 +3055,13 @@ window.BrixGameWorld = (function () {
       /* ИНЕЙ: появляется с 15 холода, в полный — плотный по углам.
          Тает плавно (transition в стиле) — «экран размораживается» */
       var frostK = Math.max(0, Math.min(1, (c - 15) / 85));
-      combatHud.frost.style.opacity = frostK.toFixed(3);
+      /* ✅ v0.13.0 OPT: style/textContent пишем ТОЛЬКО при изменении —
+         каждый кадр одинаковая запись style заставляла браузер делать
+         layout/style recalc впустую */
+      var frostS = frostK.toFixed(3);
+      if (combatHud.frost.style.opacity !== frostS) {
+        combatHud.frost.style.opacity = frostS;
+      }
       /* БАННЕР как на фото: скрыт в тепле, с 3 холода — «ХОЛОДНО»,
          с 30 (урон) — «СЛИШКОМ ХОЛОДНО» + пульс + красная шкала */
       var ban = combatHud.cold;
@@ -2995,11 +3074,15 @@ window.BrixGameWorld = (function () {
       var danger = c >= COLD_DMG_FROM;
       if (danger) ban.classList.add('danger');
       else ban.classList.remove('danger');
-      var lbl = ban.querySelector('.clabel');
-      if (lbl) lbl.textContent = BrixState.t(danger ? 'cold.danger' : 'cold.warn');
+      /* ✅ v0.13.0 OPT: querySelector кэшируется на элементе баннера,
+         текст меняется редко — пишем только при смене */
+      var lbl = ban._lbl || (ban._lbl = ban.querySelector('.clabel'));
+      var lblTxt = BrixState.t(danger ? 'cold.danger' : 'cold.warn');
+      if (lbl && lbl._v !== lblTxt) { lbl._v = lblTxt; lbl.textContent = lblTxt; }
       /* ✅ v0.9.6 как на фото: значение справа в формате «-39°c» */
-      var temp = ban.querySelector('.ctemp');
-      if (temp) temp.textContent = '-' + Math.max(1, Math.round(c * 0.3)) + '\u00B0c';
+      var temp = ban._temp || (ban._temp = ban.querySelector('.ctemp'));
+      var tv = '-' + Math.max(1, Math.round(c * 0.3)) + '\u00B0c';
+      if (temp && temp._v !== tv) { temp._v = tv; temp.textContent = tv; }
     }
 
     /* ============================================================
@@ -3009,15 +3092,24 @@ window.BrixGameWorld = (function () {
        ============================================================ */
     function updateStatsHud() {
       if (!combatHud || !combatHud.hpFill) return;
-      combatHud.hpFill.style.width = (myHp * 100 / PLAYER_MAX_HP) + '%';
-      combatHud.hpTxt.textContent = String(Math.round(myHp));
+      /* ✅ v0.13.0 OPT: пишем style/textContent только при изменении —
+         вода/еда меняются на доли процента, каждый кадр одна и та же
+         строка заставляла браузер пересчитывать стиль впустую */
+      var hw = (myHp * 100 / PLAYER_MAX_HP) + '%';
+      if (combatHud.hpFill._v !== hw) { combatHud.hpFill._v = hw; combatHud.hpFill.style.width = hw; }
+      var ht = String(Math.round(myHp));
+      if (combatHud.hpTxt._v !== ht) { combatHud.hpTxt._v = ht; combatHud.hpTxt.textContent = ht; }
       if (combatHud.waterFill) {
-        combatHud.waterFill.style.width = myWater.toFixed(1) + '%';
-        combatHud.waterTxt.textContent = String(Math.round(myWater));
+        var ww = myWater.toFixed(1) + '%';
+        if (combatHud.waterFill._v !== ww) { combatHud.waterFill._v = ww; combatHud.waterFill.style.width = ww; }
+        var wt = String(Math.round(myWater));
+        if (combatHud.waterTxt._v !== wt) { combatHud.waterTxt._v = wt; combatHud.waterTxt.textContent = wt; }
       }
       if (combatHud.foodFill) {
-        combatHud.foodFill.style.width = myFood.toFixed(1) + '%';
-        combatHud.foodTxt.textContent = String(Math.round(myFood));
+        var fw = myFood.toFixed(1) + '%';
+        if (combatHud.foodFill._v !== fw) { combatHud.foodFill._v = fw; combatHud.foodFill.style.width = fw; }
+        var ft = String(Math.round(myFood));
+        if (combatHud.foodTxt._v !== ft) { combatHud.foodTxt._v = ft; combatHud.foodTxt.textContent = ft; }
       }
     }
 
@@ -3637,8 +3729,12 @@ window.BrixGameWorld = (function () {
       hands.playReload();                       // оружие опускается вниз
       // ✅ v0.4.21: у КАЛАША свой звук перезарядки (файл от пользователя)
       // ✅ v0.4.35: у ТОМПСОНА свой (Thompson_Reload_01.wav)
-      var rlSnd = tpSlot() ? 'tpReload' : rifleSlot() ? 'akReload' : 'revReload';
-      BrixSfx.play(rlSnd, { volume: 0.85, jitter: 0.02 });
+      // ✅ v0.14.2 ОТКАТ (просьба пользователя): у калаша снова ЗВУЧИТ
+      // старый ak_reload.wav (3.4 с); анимация магазина удалена
+      var rlSnd = tpSlot() ? 'tpReload'
+        : rifleSlot() ? 'akReload'
+        : 'revReload';
+      if (rlSnd) BrixSfx.play(rlSnd, { volume: 0.85, jitter: 0.02 });
       BrixNet.sendSnd(tpSlot() ? 'tpreload'
         : rifleSlot() ? 'akreload' : sgSlot() ? 'sgreload' : 'reload',
         controls.position);                     // звук слышат другие
@@ -3728,6 +3824,12 @@ window.BrixGameWorld = (function () {
 
     /* ---------- крестик: обновление КАЖДЫЙ кадр ---------- */
     function updateCrosshair() {
+      /* ✅ v0.13.0 OPT: transform/opacity/display пишем только при изменении —
+         9-10 записей стиля каждый кадр при неизменном прицеле заставляли
+         браузер делать style recalc впустую (стоя на месте — все кадры) */
+      function _disp(el, v) { if (el._d !== v) { el._d = v; el.style.display = v; } }
+      function _set(el, v) { if (el._v !== v) { el._v = v; el.style.transform = v; } }
+      function _op(el, v) { v = String(v); if (el._op !== v) { el._op = v; el.style.opacity = v; } }
       if (!combatHud) return;
       var s = gunSlot();
       var selItem = inventory.getSelectedItem();
@@ -3735,46 +3837,48 @@ window.BrixGameWorld = (function () {
       var holding = s || (selItem && selItem.tool && selItem.tool !== 'torch');
       if (!holding || dead || BrixGame.state.phase !== 'playing' ||
           isInvOpen() || isLootOpen() || isMiniOpen()) {
-        combatHud.cross.style.display = 'none';
-        combatHud.mag.style.display = 'none';
+        _disp(combatHud.cross, 'none');
+        _disp(combatHud.mag, 'none');
         return;
       }
-      combatHud.cross.style.display = 'block';
+      _disp(combatHud.cross, 'block');
       if (s) {
         // револьвер: палки разъезжаются по РЕАЛЬНОМУ разбросу;
         // при прицеливании остаётся точка и прозрачный крестик
         var spread = currentSpread();
         var gap = Math.tan(spread) * (renderer.domElement.clientHeight / 2) /
           Math.tan(camera.fov * Math.PI / 360);
-        gap = Math.max(7, Math.min(90, gap));
+        gap = Math.max(7, Math.min(90, Math.round(gap)));
         var arm = 9, th = 2;
         var st = combatHud.sticks;
-        st.t.style.transform = 'translate(-50%,-50%) translateY(-' + (gap + arm) + 'px)';
-        st.b.style.transform = 'translate(-50%,-50%) translateY(' + (gap + arm) + 'px)';
-        st.l.style.transform = 'translate(-50%,-50%) translateX(-' + (gap + arm) + 'px)';
-        st.r.style.transform = 'translate(-50%,-50%) translateX(' + (gap + arm) + 'px)';
+        _set(st.t, 'translate(-50%,-50%) translateY(-' + (gap + arm) + 'px)');
+        _set(st.b, 'translate(-50%,-50%) translateY(' + (gap + arm) + 'px)');
+        _set(st.l, 'translate(-50%,-50%) translateX(-' + (gap + arm) + 'px)');
+        _set(st.r, 'translate(-50%,-50%) translateX(' + (gap + arm) + 'px)');
         var aimOp = aiming ? 0 : 0.9;
         ['t', 'b', 'l', 'r'].forEach(function (k) {
-          st[k].style.opacity = aimOp;
+          _op(st[k], aimOp);
         });
-        combatHud.dot.style.opacity = aiming ? 0.45 : 0.95;
-        combatHud.cross.style.opacity = aiming ? 0.6 : 1;
+        _op(combatHud.dot, aiming ? 0.45 : 0.95);
+        _op(combatHud.cross, aiming ? 0.6 : 1);
         // счёт: обойма | запас (у дробовика — свои патроны, v0.4.19)
-        combatHud.mag.style.display = 'block';
-        combatHud.mag.textContent = (s.mag || 0) + ' | ' + inventory.countItem(gunAmmoId());
+        _disp(combatHud.mag, 'block');
+        var mt = (s.mag || 0) + ' | ' + inventory.countItem(gunAmmoId());
+        if (combatHud.mag._v !== mt) { combatHud.mag._v = mt; combatHud.mag.textContent = mt; }
         combatHud.mag.classList.toggle('empty', !s.mag);
-        combatHud.mag.style.color = s.mag ? '#f2ead6' : '#e0685c';  // fix 0.4.5a (стиль и без css)
+        var mc = s.mag ? '#f2ead6' : '#e0685c';
+        if (combatHud.mag._c !== mc) { combatHud.mag._c = mc; combatHud.mag.style.color = mc; }  // fix 0.4.5a (стиль и без css)
       } else {
         // инструмент: маленький спокойный крест
         var st2 = combatHud.sticks, g2 = 12, a2 = 8;
-        st2.t.style.transform = 'translate(-50%,-50%) translateY(-' + (g2 + a2) + 'px)';
-        st2.b.style.transform = 'translate(-50%,-50%) translateY(' + (g2 + a2) + 'px)';
-        st2.l.style.transform = 'translate(-50%,-50%) translateX(-' + (g2 + a2) + 'px)';
-        st2.r.style.transform = 'translate(-50%,-50%) translateX(' + (g2 + a2) + 'px)';
-        ['t', 'b', 'l', 'r'].forEach(function (k) { st2[k].style.opacity = 0.55; });
-        combatHud.dot.style.opacity = 0.7;
-        combatHud.cross.style.opacity = 0.8;
-        combatHud.mag.style.display = 'none';
+        _set(st2.t, 'translate(-50%,-50%) translateY(-' + (g2 + a2) + 'px)');
+        _set(st2.b, 'translate(-50%,-50%) translateY(' + (g2 + a2) + 'px)');
+        _set(st2.l, 'translate(-50%,-50%) translateX(-' + (g2 + a2) + 'px)');
+        _set(st2.r, 'translate(-50%,-50%) translateX(' + (g2 + a2) + 'px)');
+        ['t', 'b', 'l', 'r'].forEach(function (k) { _op(st2[k], 0.55); });
+        _op(combatHud.dot, 0.7);
+        _op(combatHud.cross, 0.8);
+        _disp(combatHud.mag, 'none');
       }
     }
 

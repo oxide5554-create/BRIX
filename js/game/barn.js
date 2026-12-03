@@ -749,6 +749,9 @@ window.BrixBarn = (function () {
       parts.group.position.set(s.x, gy, s.z);
       parts.group.rotation.y = s.rot;
       scene.add(parts.group);
+      /* ✅ v0.13.0 OPT (FPS): амбар статичен — матрицы не пересчитываем */
+      parts.group.traverse(function (o) { o.matrixAutoUpdate = false; });
+      parts.group.updateMatrixWorld(true);
       groups.push(parts.group);
       geosAll.push.apply(geosAll, parts.geos);
       matsAll.push.apply(matsAll, parts.mats);

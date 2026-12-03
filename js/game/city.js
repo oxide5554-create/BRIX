@@ -1376,6 +1376,11 @@ window.BrixCity = (function () {
     parts.group.position.set(s.x, gy, s.z);
     parts.group.rotation.y = s.rot;
     scene.add(parts.group);
+    /* ✅ v0.13.0 OPT (FPS): город СТАТИЧЕН — выключаем пересчёт матриц
+       у всех его объектов (renderer больше не обходит их каждый кадр,
+       ~сотни Object3D) */
+    parts.group.traverse(function (o) { o.matrixAutoUpdate = false; });
+    parts.group.updateMatrixWorld(true);
     groupRef = parts.group;
     for (var i = 0; i < parts.group.children.length; i++) {
       var ch = parts.group.children[i];

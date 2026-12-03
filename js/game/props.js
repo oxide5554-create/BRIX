@@ -81,11 +81,23 @@ window.BrixProps = (function () {
     if (THREE.SRGBColorSpace) _dirt.colorSpace = THREE.SRGBColorSpace;
     return _dirt;
   }
+  /* ✅ v0.13.0 OPT (FPS): кэш материалов по (цвет|шершавость|металл|map).
+     Раньше КАЖДЫЙ меш получал СВОЙ экземпляр MeshStandardMaterial — сотни
+     одинаковых материалов = лишние переключения состояний WebGL на каждый
+     draw call. Одинаковые материалы теперь шарятся. Мутаций нет: коду,
+     меняющему side, материал заранее клонируется (см. DoubleSide-фиксы) */
+  var _mkCache = {};
   function mk(c, r, m, map) {
-    return new THREE.MeshStandardMaterial({
+    var key = c + '|' + (r === undefined ? 0.8 : r) + '|' + (m || 0) +
+      '|' + (map === false ? '0' : '1');
+    var hit = _mkCache[key];
+    if (hit) return hit;
+    hit = new THREE.MeshStandardMaterial({
       color: c, roughness: r === undefined ? 0.8 : r, metalness: m || 0,
       map: (map === false) ? null : dirtTex()
     });
+    _mkCache[key] = hit;
+    return hit;
   }
 
   /* ---------- геометрические помощники (порт из репозитория) ---------- */

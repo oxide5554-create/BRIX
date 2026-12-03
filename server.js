@@ -415,6 +415,12 @@ function serveFile(req, res, urlPath) {
       } else {
         const list = pendingInvites.get(to) || [];
         if (list.length >= 10) { out({ ok: false, why: 'full' }); return; }
+        /* ✅ SEC v0.6.1: лимит ОЧЕРЕДИ целиком — миллион уникальных ников
+           в POST /invite раньше раздувал Map без предела (OOM). FIFO на 300 */
+        if (!pendingInvites.has(to) && pendingInvites.size >= 300) {
+          const k0 = pendingInvites.keys().next().value;
+          if (k0 !== undefined) pendingInvites.delete(k0);
+        }
         list.push({ from: from, fromId: fromId, at: Date.now() });
         pendingInvites.set(to, list);
         console.log('[soc] ' + from + ' → ' + to + ': заявка в очереди (игрок офлайн)');
@@ -495,8 +501,11 @@ function serveFile(req, res, urlPath) {
      докачивает изменившееся, показывая РЕАЛЬНЫЕ МБ. no-cache */
   if (p === '/manifest.json') {
     const files = [];
+    /* ✅ v0.14.1: + assets/sfx — без него клиентский патч не качал НОВЫЕ
+       звуки (перезарядка АК молчала: fetch 404 на клиенте, buffers null) */
     const roots = ['index.html', 'js', 'css',
-      'assets/icons', 'assets/menu', 'assets/fonts', 'assets/textures'];
+      'assets/icons', 'assets/menu', 'assets/fonts', 'assets/textures',
+      'assets/sfx'];
     const walk = (rel) => {
       const full = path.join(ROOT, rel);
       let st;
@@ -613,6 +622,12 @@ function wsEncodeText(str) {
   return Buffer.concat([head, payload]);
 }
 
+/* ✅ SEC v0.6.1: лимиты WS-фреймов (защита от OOM-флуда). Раньше
+   клиент мог объявить кадр на 2^63 байт (len=127), и парсер молча
+   копил ЛЮБОЙ присланный объём в памяти → переполнение и падение */
+const WS_MAX_FRAME = 4 * 1024 * 1024;   // 4 МБ — игровой бэкап постройки точно меньше
+const WS_MAX_BUF = 8 * 1024 * 1024;     // 8 МБ — предел накопления на соединение
+
 /** парсер потока клиентских фреймов (клиенты шлют МАСКИРОВАННЫЕ фреймы) */
 function wsParser(onMessage, onClose) {
   let buf = Buffer.alloc(0);
@@ -632,8 +647,10 @@ function wsParser(onMessage, onClose) {
         if (buf.length < 10) return;
         len = Number(buf.readBigUInt64BE(2)); off = 10;
       }
+      if (len > WS_MAX_FRAME) { onClose(); return; }      // ✅ SEC: кадр-монстр
       const maskLen = masked ? 4 : 0;
       if (buf.length < off + maskLen + len) return;
+      if (buf.length > WS_MAX_BUF) { onClose(); return; } // ✅ SEC: копилка переполнена
       const payload = buf.slice(off + maskLen, off + maskLen + len);
       if (masked) {
         const mask = buf.slice(off, off + 4);
@@ -678,12 +695,18 @@ function pushCount() {
   broadcast({ t: 'cnt', n: players.size, g: countInGame() }, null);
 }
 
-function rosterFor() {
+function rosterFor(viewer) {
   const out = [];
   players.forEach((p) => {
     // ✅ v0.4.3: в ростере ещё и уровень (lvl) + BRIX-ID (aid) аккаунта
     // ✅ v0.4.5: и здоровье — у нового игрока полоски хп у всех сразу
-    out.push({ id: p.id, n: p.name, c: p.c, lvl: p.lvl || 1, aid: p.aid || '',
+    /* ✅ SEC v0.6.1: aid теперь виден ТОЛЬКО админам. Раньше BRIX-ID
+       каждого игрока (в т.ч. админа) уезжал всем в ростер: читер видел
+       админский ID в мини-меню, подставлял его в 'hello' и получал
+       АДМИНКУ (бан/кик/вайп). aid ещё и ключ сохранения игрока — узнав
+       чужой, входили с чужим инвентарём */
+    out.push({ id: p.id, n: p.name, c: p.c, lvl: p.lvl || 1,
+      aid: (viewer && isAdminP(viewer)) ? (p.aid || '') : '',
       hp: p.dead ? 0 : (p.hp === undefined ? 100 : p.hp),
       s: p.state || null });
   });
@@ -1002,10 +1025,12 @@ function saveBans() {
   catch (e) { console.log('[admin] не сохранил bans.json: ' + e.message); }
 }
 
-function isBanned(aid, name) {
+function isBanned(aid, name, ip) {
   const nk = 'n:' + String(name || '');
+  const ik = 'ip:' + String(ip || '');
   return bans.some((b) =>
-    (aid && b.key === aid) || (name && b.key === nk));
+    (aid && b.key === aid) || (name && b.key === nk) ||
+    (ip && b.key === ik));
 }
 
 let saveTimer = null;
@@ -1071,9 +1096,16 @@ function writeWorldNow() {
          сменился сид карты → раскладка перегенерируется при старте */
       cseed: worldObjs.cseed | 0
     };
-    fs.writeFileSync(OBJS_FILE, JSON.stringify(data));
+    const s = JSON.stringify(data);
+    fs.writeFileSync(OBJS_FILE, s);
     writeEpochSidecar(worldObjs.epoch | 0);   // ✅ v0.4.14: дубль поколения
     worldDirty = false;
+    /* ✅ v0.14.2: размер сейва в лог — если world-objs.json пухнет,
+       владелец увидит это ДО падения сервера по памяти */
+    if (s.length > 2 * 1024 * 1024) {
+      console.log('[objs] мир сохранён: ' + (s.length / 1048576).toFixed(1) +
+        ' МБ — файл большой, проверь дропы/постройки (cleardrops)');
+    }
   } catch (e) { console.log('[objs] не сохранил мир: ' + e.message); }
 }
 
@@ -1613,6 +1645,57 @@ setInterval(() => {
   }
   if (removed) { markDirty(); console.log('[corpse] TTL: убрано трупов ' + removed); }
 }, 60000);
+
+/* ============================================================
+   ✅ v0.14.2 TTL ДРОПОВ (фикс утечки памяти сервера): выпавшие
+   предметы жили ВЕЧНО — world-objs.json рос неделями, и каждые
+   20 с stringify гигантского объекта валил Node
+   («Fatal process out of memory: Zone»). Теперь дроп, который
+   никто не подобрал за 30 минут, исчезает у всех ('btaken' с
+   pid=null — старые клиенты уже умеют это сообщение: просто
+   убирает предмет, ничего не начисляет). Плюс жёсткий потолок
+   количества дропов (2000): при переполнении уходят САМЫЕ СТАРЫЕ.
+   ============================================================ */
+const DROP_TTL_MS = 30 * 60 * 1000;   // 30 минут на земле
+const DROP_MAX = 2000;
+setInterval(() => {
+  const now = Date.now();
+  const gone = [];
+  worldObjs.drops.forEach((d, id) => {
+    if (now - (d.at || 0) > DROP_TTL_MS) gone.push(id);
+  });
+  if (worldObjs.drops.size - gone.length > DROP_MAX) {
+    /* потолок: сортируем по возрасту, убираем самые старые сверх лимита */
+    const rest = [];
+    worldObjs.drops.forEach((d, id) => { if (gone.indexOf(id) === -1) rest.push(d); });
+    rest.sort((a, b) => (a.at || 0) - (b.at || 0));
+    for (let i = 0; i < rest.length - DROP_MAX; i++) gone.push(rest[i].id);
+  }
+  gone.forEach((id) => {
+    const d = worldObjs.drops.get(id);
+    worldObjs.drops.delete(id);
+    broadcast({ t: 'btaken', id: id, pid: null, item: d ? d.kind : '?', amt: 0 }, null);
+  });
+  if (gone.length) {
+    markDirty();
+    console.log('[drops] TTL: убрано предметов ' + gone.length +
+      ' (осталось ' + worldObjs.drops.size + ')');
+  }
+}, 60000);
+
+/* ✅ v0.14.2 СТОРОЖ ПАМЯТИ: раз в 5 минут печатает RSS — по логу видно,
+   растёт ли память (диагностика падений «Fatal process out of memory:
+   Zone» на серверах владельца). Свыше 1200 МБ — ГРОМКОЕ предупреждение */
+setInterval(() => {
+  try {
+    const rss = Math.round(process.memoryUsage().rss / 1048576);
+    if (rss > 1200) {
+      console.log('[mem] ПРЕДУПРЕЖДЕНИЕ: RSS=' + rss + ' МБ — память близка к падению, перезапусти сервер');
+    } else {
+      console.log('[mem] RSS=' + rss + ' МБ, дропов ' + worldObjs.drops.size);
+    }
+  } catch (eM) {}
+}, 300000);
 
 /* ============================================================
    ✅ v0.4.44 ТИК ПЕЧЕК (раз в секунду, пока никто не смотрит —
@@ -2407,6 +2490,10 @@ function spawnDropsForBarrel(c, b) {
     const drop = { id, kind,
       x: Math.round((w.x + dx) * 10) / 10,
       z: Math.round((w.z + dz) * 10) / 10,
+      /* ✅ v0.14.2: метка времени — дропы теперь СТАРЕЮТ и убираются
+         по TTL (раньше дроп жил вечно: world-objs.json пух неделями,
+         каждые 20 с stringify гигантского объекта → OOM сервера) */
+      at: Date.now(),
       amt: kind === 'scrap' ? 2 + Math.floor(Math.random() * 5)
          : kind === 'metal' ? 1 + Math.floor(Math.random() * 3)
          : 1 + Math.floor(Math.random() * 2) };
@@ -2431,6 +2518,10 @@ function dropPlayer(p, reason) {
 
 function dropSocket(p) {
   if (players.has(p.id)) dropPlayer(p, 'отключился');
+  /* ✅ SEC v0.6.1: нарушение протокола (кадр-монстр, флуд) на
+     НЕзарегистрированном соединении тоже рвёт сокет — раньше нарушитель
+     без hello оставался подключённым и мог продолжать присылать мусор */
+  try { p.sock.destroy(); } catch (e) {}
 }
 
 /* ============================================================
@@ -2549,11 +2640,24 @@ function adminOp(p, msg) {
       if (!target) { p.send({ t: 'aok', op, info: 'Игрок не найден' }); break; }
       if (isAdminP(target)) { p.send({ t: 'aok', op, info: 'Администратора забанить нельзя' }); break; }
       const key = target.aid || ('n:' + target.name);
+      let banSaved = false;
       if (!bans.some((b) => b.key === key)) {
         bans.push({ key, n: target.name, aid: target.aid || '',
           by: p.name, at: Date.now() });
-        saveBans();
+        banSaved = true;
       }
+      /* ✅ SEC v0.6.1: бан ещё и по IP — смена ника/BRIX-ID больше не
+         обход бана. Локальные адреса не баним: за туннелем это «адрес»
+         самого туннеля, забанили — потеряли ВСЕХ игроков сразу */
+      const tip = String(target.ip || '');
+      if (tip && tip.indexOf('127.0.0.1') === -1 && tip !== '::1' &&
+          tip.indexOf('::ffff:127.0.0.1') === -1 &&
+          !bans.some((b) => b.key === 'ip:' + tip)) {
+        bans.push({ key: 'ip:' + tip, n: target.name, aid: target.aid || '',
+          by: p.name, at: Date.now() });
+        banSaved = true;
+      }
+      if (banSaved) saveBans();
       target.send({ t: 'banned', by: p.name });
       dropPlayer(target, 'забанен ' + p.name);
       p.send({ t: 'aok', op, info: 'Забанен: ' + target.name +
@@ -2783,7 +2887,22 @@ function applyHit(p, msg) {
 
 /* ---------- 4. HTTP-сервер + upgrade ---------- */
 
-const server = http.createServer((req, res) => serveFile(req, res, req.url));
+/* ✅ SEC v0.6.1: обёртка try/catch вокруг ЛЮБОГО запроса. Раньше
+   decodeURIComponent("/%") в serveFile кидал URIError → незакрытое
+   исключение → падал ВЕСЬ процесс. Один curl «http://сервер/%»
+   убивал сервер. Теперь кривой URL — это просто 400 */
+const server = http.createServer((req, res) => {
+  try { serveFile(req, res, req.url); }
+  catch (e) {
+    console.log('[http] ошибка запроса "' + String(req.url || '') + '": ' + e.message);
+    try {
+      if (!res.headersSent) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad request');
+      } else res.destroy();
+    } catch (e2) { /* соединение уже мертво */ }
+  }
+});
 
 /* ✅ v0.5.22 ПИНГ-ОПТИМИЗАЦИЯ: TCP_NODELAY на КАЖДОМ HTTP-сокете —
    ответы (в т.ч. /status, /ping и стatics) уходят сразу, без копления
@@ -2823,10 +2942,23 @@ server.on('upgrade', (req, sock) => {
     last: Date.now(),
     send: null
   };
+  /* ✅ SEC v0.6.1: IP игрока для бан-листа. За туннелем все приходят
+     с 127.0.0.1 — тогда берём X-Forwarded-For (его проставляет сам
+     туннель), с прямым подключением заголовок подделать нельзя */
+  const ra0 = sock.remoteAddress || '';
+  p.ip = (ra0 === '127.0.0.1' || ra0 === '::1' || ra0 === '::ffff:127.0.0.1')
+    ? (String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || ra0)
+    : ra0;
 
   const feed = wsParser(
     (text) => {
       p.last = Date.now();
+      /* ✅ SEC v0.6.1: анти-флуд сообщений — больше 120/с на соединение
+         (игровая норма ~20/с) → обрыв. Без него один читер штормил
+         сервер JSON.parse и рассылками, подсаживая FPS всем */
+      const nowMs = Date.now();
+      if (!p.rw || nowMs - p.rw.t0 >= 1000) p.rw = { t0: nowMs, n: 0 };
+      if (++p.rw.n > 120) { try { sock.destroy(); } catch (e) {} return; }
       let msg;
       try { msg = JSON.parse(text); } catch (e) { return; }
       if (!msg || !msg.t) return;
@@ -2848,7 +2980,7 @@ server.on('upgrade', (req, sock) => {
           return;
         }
         /* ✅ v0.4.15: бан-лист ПЕРЕД регистрацией — забаненный не войдёт */
-        if (isBanned(aidCand, nameCand)) {
+        if (isBanned(aidCand, nameCand, p.ip)) {
           try {
             sock.write(wsEncodeText(JSON.stringify(
               { t: 'banned' })));
@@ -2930,7 +3062,7 @@ server.on('upgrade', (req, sock) => {
           folder: ROOT,
           adm: isAdminP(p) ? 1 : 0,
           id: p.id,
-          players: rosterFor().filter(function (r) { return r.id !== p.id; }),
+          players: rosterFor(p).filter(function (r) { return r.id !== p.id; }),
           world: world ? {
             trees: world.trees.map(function (tr) { return { w: tr.w, g: tr.g, fd: tr.fd }; }),
             /* ✅ v0.10.0: КАКТУСЫ — остатки/сломанные (как деревья) */
@@ -2971,9 +3103,17 @@ server.on('upgrade', (req, sock) => {
              СТАЛЬ/ПЛАМЯ — сверху */
           pvp: Bots ? Bots.snapshot(p) : undefined
         });
-        // ✅ v0.4.3: в join едет lvl/aid — у всех игроков список полный сразу
-        broadcast({ t: 'join', id: p.id, n: p.name, c: p.c,
-          lvl: p.lvl || 1, aid: p.aid || '', tm: p.ateam }, p.id);
+        // ✅ v0.4.3: в join едет lvl — у всех список полный сразу
+        /* ✅ SEC v0.6.1: aid в join больше НЕ летит всем — только админам
+           (см. rosterFor). Обычный игрок aid других больше не видит */
+        const joinMsg0 = { t: 'join', id: p.id, n: p.name, c: p.c,
+          lvl: p.lvl || 1, tm: p.ateam };
+        players.forEach((q) => {
+          if (q.id === p.id) return;
+          const m0 = isAdminP(q) ? Object.assign({}, joinMsg0, { aid: p.aid || '' })
+            : joinMsg0;
+          try { q.sock.write(wsEncodeText(JSON.stringify(m0))); } catch (e) {}
+        });
         /* ✅ v0.4.16: BRIX-ID КАЖДОГО вошедшего — в консоли сервера.
            Так владелец узнаёт свой ID, чтобы вписать его в admins.json */
         console.log('[mp] ' + p.name + ' (' + p.id + ', BRIX-ID: ' +
@@ -2991,6 +3131,13 @@ server.on('upgrade', (req, sock) => {
 
       switch (msg.t) {
         case 's':           // состояние игрока: запоминаем + ретранслируем другим
+          /* ✅ SEC v0.6.1: координаты должны быть конечными числами в
+             пределах мира (полкуба 2000 м). Раньше мусор от читера
+             (NaN/строки/телепорт за край) уезжал всем игрокам как есть */
+          const sx0 = Number(msg.x), sy0 = Number(msg.y), sz0 = Number(msg.z);
+          if (!isFinite(sx0) || !isFinite(sy0) || !isFinite(sz0)) break;
+          const cx0 = Math.max(-2100, Math.min(2100, sx0));
+          const cz0 = Math.max(-2100, Math.min(2100, sz0));
           // ✅ v0.4.1: первое состояние = игрок вышел в игру — пушим
           // счётчики (иначе «В ИГРЕ» у других остаётся 0 до следующего пуша)
           // ✅ v0.4.58: si — id скинутого предмета в руках (для обёртки у других)
@@ -3002,11 +3149,11 @@ server.on('upgrade', (req, sock) => {
             p.pendingToast = null;
           }
           p.state = {
-            x: msg.x, y: msg.y, z: msg.z, yaw: msg.yaw,
+            x: cx0, y: sy0, z: cz0, yaw: msg.yaw,
             a: msg.a, tool: msg.tool, si: String(msg.si || '').slice(0, 24), ph: msg.ph, n: p.name,
             c: msg.c ? 1 : 0   /* ✅ v0.4.28: присед — для чужих игроков */
           };
-          broadcast({ t: 's', id: p.id, x: msg.x, y: msg.y, z: msg.z, yaw: msg.yaw,
+          broadcast({ t: 's', id: p.id, x: cx0, y: sy0, z: cz0, yaw: msg.yaw,
             a: msg.a, tool: msg.tool, si: String(msg.si || '').slice(0, 24),
             ph: msg.ph, c: msg.c ? 1 : 0, n: p.name }, p.id);
           break;
@@ -3051,8 +3198,15 @@ server.on('upgrade', (req, sock) => {
                   : res.ty === 'stone' ? 'камень добыт'
                   : res.ty === 'iron' ? 'железо добыто' : 'сера добыта' });
               if (up) {
-                broadcast({ t: 'join', id: p.id, n: p.name, c: p.c,
-                  lvl: p.lvl || 1, aid: p.aid || '', tm: p.ateam }, p.id);
+                /* ✅ SEC v0.6.1: join при левел-апе — aid только админам */
+                const joinMsg1 = { t: 'join', id: p.id, n: p.name, c: p.c,
+                  lvl: p.lvl || 1, tm: p.ateam };
+                players.forEach((q) => {
+                  if (q.id === p.id) return;
+                  const m1 = isAdminP(q) ? Object.assign({}, joinMsg1, { aid: p.aid || '' })
+                    : joinMsg1;
+                  try { q.sock.write(wsEncodeText(JSON.stringify(m1))); } catch (e) {}
+                });
                 console.log('[xp] ' + p.name + ' → уровень ' + p.lvl);
               }
             }
@@ -3171,6 +3325,32 @@ server.on('upgrade', (req, sock) => {
                пишется дебаунсом 0.8 с (markDirty) + страховка 20 с */
             markDirty();
           }
+          break;
+        }
+        /* ✅ v0.13.0 РЕМОНТ КИЯНКОЙ (ЛКМ): клиент уже списал себе ресурсы
+           удара (по 4 каждого материала детали — как при улучшении).
+           Сервер авторитетен по хп: добавляет +40 (REPAIR_HP) с потолком
+           максимального хп тира, раздаёт 'bhp' ВСЕМ и пишет на диск
+           (markDirty). Защита от спама — не чаще 4 ударов/с на деталь.
+           Деталь с полным хп игнорируется (клиент такие не шлёт, но и
+           сервер не даст превысить потолок) */
+        case 'brep': {
+          const rb = worldObjs.builds.find((x) => x.id === String(msg.id || ''));
+          if (!rb) break;
+          if (!p.state) break;
+          const rwx = freePieceX(rb);
+          const rwz = freePieceZ(rb);
+          if (dist2(p.state.x, p.state.z, rwx, rwz) > 36) break;   // дальше 6 м
+          if (!p.lastBRep) p.lastBRep = {};
+          const rnow = Date.now();
+          if (p.lastBRep[rb.id] && rnow - p.lastBRep[rb.id] < 250) break;
+          p.lastBRep[rb.id] = rnow;
+          const rmax = maxBuildHpTier(rb);
+          const rhp = rb.hp === undefined ? rmax : rb.hp;
+          if (rhp >= rmax) break;                    // полное хп — чинить нечего
+          rb.hp = Math.round(Math.min(rmax, rhp + 40) * 1000) / 1000;
+          broadcast({ t: 'bhp', id: rb.id, hp: rb.hp, max: rmax }, null);
+          markDirty();
           break;
         }
         /* ✅ v0.9.4 УЛУЧШЕНИЕ ПОСТРОЙКИ (киянка + Z): клиент уже списал
@@ -4428,6 +4608,12 @@ server.on('upgrade', (req, sock) => {
     // Раньше фоновая вкладка переставала слать состояния и её выбрасывало
     // по таймауту, хотя она была в игре — счётчик уменьшался зря.
     p.last = Date.now();
+    /* ✅ SEC v0.6.1: лимит потока 8 МБ/с на соединение — OOM/флуд
+       через RawWebSocket режется ДО парсера фреймов */
+    const bwMs = Date.now();
+    if (!p.bw || bwMs - p.bw.t0 >= 1000) p.bw = { t0: bwMs, b: 0 };
+    p.bw.b += buf.length;
+    if (p.bw.b > 8 * 1024 * 1024) { try { sock.destroy(); } catch (e) {} return; }
     feed(buf);
   });
   sock.on('error', () => dropSocket(p));
@@ -4764,6 +4950,8 @@ function brixBarnPads() {
     const z = Math.round((nxt() - 0.5) * 2 * (COLD_WORLD_HALF - 80));
     const y = brixHeightCore(x, z);
     if (y < WATER + 1.6 || y > 42) continue;
+    /* ✅ v0.14.3: от ЦЕНТРА карты ≥ 200 м — как в terrain.js barnPads */
+    if (x * x + z * z < 200 * 200) continue;
     let hi = y, lo = y, bad = false;
     for (let i = -4; i <= 4 && !bad; i++) {
       for (let j = -4; j <= 4; j++) {
@@ -4776,7 +4964,8 @@ function brixBarnPads() {
     if (bad || hi - lo > 9) continue;            // не на обрыве
     if (LY.spawn) {
       const dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
-      if (dsx * dsx + dsz * dsz < 110 * 110) continue;
+      /* ✅ v0.14.3: 110 → 145 — плато спавна (95) + терраса амбара (34) */
+      if (dsx * dsx + dsz * dsz < 145 * 145) continue;
     }
     let dup = false;
     for (let k = 0; k < pads.length; k++) {
@@ -4793,6 +4982,41 @@ function brixBarnPads() {
     }
   }
   if (pads.length < 2 && best) pads.push(best);
+  /* ✅ v0.14.3 ДОБОР ВТОРОГО АМБАРА (1:1 с terrain.js barnPads): на
+     водянистых картах основного поиска не хватает — послабление ≤12 */
+  if (pads.length < 2) {
+    best = null; bestFlat = 1e9;
+    for (let t2 = 0; t2 < 6000 && pads.length < 2; t2++) {
+      const x2 = Math.round((nxt() - 0.5) * 2 * (COLD_WORLD_HALF - 80));
+      const z2 = Math.round((nxt() - 0.5) * 2 * (COLD_WORLD_HALF - 80));
+      const y2 = brixHeightCore(x2, z2);
+      if (y2 < WATER + 1.6 || y2 > 42) continue;
+      if (x2 * x2 + z2 * z2 < 200 * 200) continue;   // от центра ≥ 200 м
+      let hi2 = y2, lo2 = y2, bad2 = false;
+      for (let i2 = -4; i2 <= 4 && !bad2; i2++) {
+        for (let j2 = -4; j2 <= 4; j2++) {
+          const hh2 = brixHeightCore(x2 + i2 * 5, z2 + j2 * 5);
+          if (hh2 < WATER + 0.8) { bad2 = true; break; }
+          if (hh2 > hi2) hi2 = hh2;
+          if (hh2 < lo2) lo2 = hh2;
+        }
+      }
+      if (bad2 || hi2 - lo2 > 12) continue;
+      if (LY.spawn) {
+        const dsx2 = x2 - LY.spawn.x, dsz2 = z2 - LY.spawn.z;
+        if (dsx2 * dsx2 + dsz2 * dsz2 < 145 * 145) continue;
+      }
+      let dup2 = false;
+      for (let k2 = 0; k2 < pads.length; k2++) {
+        const dpx2 = x2 - pads[k2].x, dpz2 = z2 - pads[k2].z;
+        if (dpx2 * dpx2 + dpz2 * dpz2 < 160 * 160) { dup2 = true; break; }
+      }
+      if (dup2) continue;
+      const flat2 = hi2 - lo2;
+      if (flat2 < bestFlat) { bestFlat = flat2; best = { x: x2, z: z2, y: y2 }; }
+    }
+    if (pads.length < 2 && best) pads.push(best);
+  }
   _bpCache = pads;
   return _bpCache;
 }
@@ -4878,10 +5102,10 @@ function brixCityPad() {
     return [true, hi - lo];
   };
   const passes = [
-    { tries: 9000,  span: 70, clMin: 5, step: 32, half: 3, flatMax: 14,  waterMin: 0.8, barnMin: 200 },
-    { tries: 12000, span: 45, clMin: 4, step: 28, half: 2, flatMax: 20,  waterMin: 0.6, barnMin: 200 },
-    { tries: 12000, span: 0,  clMin: 1, step: 24, half: 1, flatMax: 30,  waterMin: 0.4, barnMin: 200 },
-    { tries: 9000,  span: -1, clMin: 0, step: 20, half: 1, flatMax: 1e9, waterMin: 0.2, barnMin: 150 }
+    { tries: 9000,  span: 70, clMin: 5, step: 32, half: 3, flatMax: 14,  waterMin: 0.8 },
+    { tries: 12000, span: 45, clMin: 4, step: 28, half: 2, flatMax: 20,  waterMin: 0.6 },
+    { tries: 12000, span: 0,  clMin: 1, step: 24, half: 1, flatMax: 30,  waterMin: 0.4 },
+    { tries: 9000,  span: -1, clMin: 0, step: 20, half: 1, flatMax: 1e9, waterMin: 0.2 }
   ];
   let best = null;
   for (let p = 0; p < passes.length && !best; p++) {
@@ -4891,18 +5115,22 @@ function brixCityPad() {
       const z = Math.round((nxt() - 0.5) * 2 * (HALF - 130));
       const y = brixHeightCore(x, z);
       if (y < WATER + 1.6 || y > 38) continue;
+      /* ✅ v0.14.3: от ЦЕНТРА карты ≥ 250 м (1:1 с terrain.js cityPad) */
+      if (x * x + z * z < 250 * 250) continue;
       if (P.clMin > 0 && climatePts(x, z, P.span) < P.clMin) continue;
       const sf = spotFlat(x, z, P.step, P.half, P.waterMin);
       if (!sf[0] || sf[1] > P.flatMax) continue;
       if (LY.spawn) {
         const dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
-        if (dsx * dsx + dsz * dsz < 140 * 140) continue;
+        /* ✅ v0.14.3: 140 → 275 — плато спавна (95) + терраса города (126) */
+        if (dsx * dsx + dsz * dsz < 275 * 275) continue;
       }
       const bp = brixBarnPads();
       let bNear = false;
       for (let k = 0; k < bp.length; k++) {
-        const dpx = x - bp[k].x, dpz = z - bp[k].z;
-        if (dpx * dpx + dpz * dpz < P.barnMin * P.barnMin) { bNear = true; break; }
+        /* ✅ v0.14.3: ЧЕБЫШЁВСКИЙ ≥ 165 вместо евклида 200/150 — террасы
+           города (126) и амбара (34) не нахлёстываются (1:1 с terrain.js) */
+        if (Math.max(Math.abs(x - bp[k].x), Math.abs(z - bp[k].z)) < 165) { bNear = true; break; }
       }
       if (bNear) continue;
       best = { x: x, z: z, y: y, pass: p + 1 };

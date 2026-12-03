@@ -263,6 +263,10 @@ window.BrixTerrain = (function () {
       var z = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 80));
       var y = heightCore(x, z);
       if (y < WATER + 1.6 || y > 42) continue;
+      /* ✅ v0.14.3: от ЦЕНТРА карты ≥ 200 м — раньше амбары регулярно
+         ставились в 40-120 м от (0,0) и выглядели «сваленными в центр»
+         (жалоба владельца: «все постройки смешались на F6 0 0») */
+      if (x * x + z * z < 200 * 200) continue;
       var hi = y, lo = y, bad = false;
       for (var i = -4; i <= 4 && !bad; i++) {
         for (var j = -4; j <= 4; j++) {
@@ -275,7 +279,10 @@ window.BrixTerrain = (function () {
       if (bad || hi - lo > 9) continue;          // не на обрыве
       if (LY.spawn) {
         var dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
-        if (dsx * dsx + dsz * dsz < 110 * 110) continue;
+        /* ✅ v0.14.3: 110 → 145 — плато спавна льётся до 95 м, терраса
+           амбара достаёт на 34 м (углом до 48): при паде 110-129 м террасы
+           нахлёстывались и амбар «тонул» в склоне плато */
+        if (dsx * dsx + dsz * dsz < 145 * 145) continue;
       }
       var dup = false;
       for (var k = 0; k < pads.length; k++) {
@@ -292,6 +299,44 @@ window.BrixTerrain = (function () {
       }
     }
     if (pads.length < 2 && best) pads.push(best);
+    /* ✅ v0.14.3 ДОБОР ВТОРОГО АМБАРА: на водянистых картах 6000 строгих
+       попыток не всегда хватает (8% карт получали ОДИН амбар — жалоба
+       владельца «почему на карте только 1 амбар»). Добираем с послаблением
+       перепада (≤12 вместо ≤9), та же суша и дистанции. ГПСЧ-поток общий —
+       сервер и клиент потребляют его одинаково */
+    if (pads.length < 2) {
+      best = null; bestFlat = 1e9;
+      for (var t2 = 0; t2 < 6000 && pads.length < 2; t2++) {
+        var x2 = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 80));
+        var z2 = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 80));
+        var y2 = heightCore(x2, z2);
+        if (y2 < WATER + 1.6 || y2 > 42) continue;
+        if (x2 * x2 + z2 * z2 < 200 * 200) continue;   // от центра ≥ 200 м
+        var hi2 = y2, lo2 = y2, bad2 = false;
+        for (var i2 = -4; i2 <= 4 && !bad2; i2++) {
+          for (var j2 = -4; j2 <= 4; j2++) {
+            var hh2 = heightCore(x2 + i2 * 5, z2 + j2 * 5);
+            if (hh2 < WATER + 0.8) { bad2 = true; break; }
+            if (hh2 > hi2) hi2 = hh2;
+            if (hh2 < lo2) lo2 = hh2;
+          }
+        }
+        if (bad2 || hi2 - lo2 > 12) continue;
+        if (LY.spawn) {
+          var dsx2 = x2 - LY.spawn.x, dsz2 = z2 - LY.spawn.z;
+          if (dsx2 * dsx2 + dsz2 * dsz2 < 145 * 145) continue;
+        }
+        var dup2 = false;
+        for (var k2 = 0; k2 < pads.length; k2++) {
+          var dpx2 = x2 - pads[k2].x, dpz2 = z2 - pads[k2].z;
+          if (dpx2 * dpx2 + dpz2 * dpz2 < 160 * 160) { dup2 = true; break; }
+        }
+        if (dup2) continue;
+        var flat2 = hi2 - lo2;
+        if (flat2 < bestFlat) { bestFlat = flat2; best = { x: x2, z: z2, y: y2 }; }
+      }
+      if (pads.length < 2 && best) pads.push(best);
+    }
     _bp = pads;
     return _bp;
   }
@@ -380,10 +425,10 @@ window.BrixTerrain = (function () {
       return [true, hi - lo];
     }
     var passes = [
-      { tries: 9000,  span: 70, clMin: 5, step: 32, half: 3, flatMax: 14,  waterMin: 0.8, barnMin: 200 },
-      { tries: 12000, span: 45, clMin: 4, step: 28, half: 2, flatMax: 20,  waterMin: 0.6, barnMin: 200 },
-      { tries: 12000, span: 0,  clMin: 1, step: 24, half: 1, flatMax: 30,  waterMin: 0.4, barnMin: 200 },
-      { tries: 9000,  span: -1, clMin: 0, step: 20, half: 1, flatMax: 1e9, waterMin: 0.2, barnMin: 150 }
+      { tries: 9000,  span: 70, clMin: 5, step: 32, half: 3, flatMax: 14,  waterMin: 0.8 },
+      { tries: 12000, span: 45, clMin: 4, step: 28, half: 2, flatMax: 20,  waterMin: 0.6 },
+      { tries: 12000, span: 0,  clMin: 1, step: 24, half: 1, flatMax: 30,  waterMin: 0.4 },
+      { tries: 9000,  span: -1, clMin: 0, step: 20, half: 1, flatMax: 1e9, waterMin: 0.2 }
     ];
     var best = null;
     for (var p = 0; p < passes.length && !best; p++) {
@@ -391,23 +436,34 @@ window.BrixTerrain = (function () {
       for (var t = 0; t < P.tries && !best; t++) {
         var x = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 130));
         var z = Math.round((nxt() - 0.5) * 2 * (WORLD_HALF - 130));
-        var y = heightCore(x, z);
-        if (y < WATER + 1.6 || y > 38) continue;
-        if (P.clMin > 0 && climatePts(x, z, P.span) < P.clMin) continue;
-        var sf = spotFlat(x, z, P.step, P.half, P.waterMin);
-        if (!sf[0] || sf[1] > P.flatMax) continue;
-        if (LY.spawn) {
-          var dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
-          if (dsx * dsx + dsz * dsz < 140 * 140) continue;
-        }
-        var bp = barnPads();
-        var bNear = false;
-        for (var k = 0; k < bp.length; k++) {
-          var dpx = x - bp[k].x, dpz = z - bp[k].z;
-          if (dpx * dpx + dpz * dpz < P.barnMin * P.barnMin) { bNear = true; break; }
-        }
-        if (bNear) continue;
-        best = { x: x, z: z, y: y, pass: p + 1 };
+      var y = heightCore(x, z);
+      if (y < WATER + 1.6 || y > 38) continue;
+      /* ✅ v0.14.3: от ЦЕНТРА карты ≥ 250 м — терраса города достаёт на
+         126 м (углом до 178), при паде у центра стены «Мирного» вставали
+         посреди карты поверх всего (F6 0 0) */
+      if (x * x + z * z < 250 * 250) continue;
+      if (P.clMin > 0 && climatePts(x, z, P.span) < P.clMin) continue;
+      var sf = spotFlat(x, z, P.step, P.half, P.waterMin);
+      if (!sf[0] || sf[1] > P.flatMax) continue;
+      if (LY.spawn) {
+        var dsx = x - LY.spawn.x, dsz = z - LY.spawn.z;
+        /* ✅ v0.14.3: 140 → 275 — плато спавна льётся до 95 м, терраса
+           города достаёт на 126 м ЧЕБЫШЁВСКИМ (углом до 178 по евклиду):
+           при паде 140-221 м городовая терраса нахлёстывалась с плато
+           спавна и лагерь спавна тонул в склоне города */
+        if (dsx * dsx + dsz * dsz < 275 * 275) continue;
+      }
+      var bp = barnPads();
+      var bNear = false;
+      for (var k = 0; k < bp.length; k++) {
+        /* ✅ v0.14.3: ЧЕБЫШЁВСКИЙ ≥ 165 вместо евклида 200/150 — террасы
+           города (126) и амбара (34) в сумме 160: евклид 200 допускал
+           cheb 155 (диагональ) и террасы нахлёстывались, амбар тонул
+           в плите города. 165 — с запасом */
+        if (Math.max(Math.abs(x - bp[k].x), Math.abs(z - bp[k].z)) < 165) { bNear = true; break; }
+      }
+      if (bNear) continue;
+      best = { x: x, z: z, y: y, pass: p + 1 };
       }
     }
     _cityPad = best;

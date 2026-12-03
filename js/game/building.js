@@ -3435,6 +3435,16 @@ window.BrixBuilding = (function () {
     return plan;
   }
 
+  /* ✅ v0.13.0 OPT (FPS): луч призрака бил по terrain (321k треугольников)
+     КАЖДЫЙ кадр при плане в руках — до 1–4 мс CPU на кадр. Теперь луч
+     пересчитывается ТОЛЬКО когда камера сдвинулась/повернулась, сменился
+     тип плана или раз в 0.25 с (страховка: под прицелом поставили/снесли
+     деталь). Стоя на месте (типичный случай стройки) рейкаст пропускается */
+  var _ghostLastO = new THREE.Vector3(1e9, 0, 1e9);
+  var _ghostLastD = new THREE.Vector3(0, 1, 0);
+  var _ghostDirTmp = new THREE.Vector3();
+  var _ghostLastMs = 0;
+  var _ghostDirty = true;
   function updateGhost() {
     if (!ghost.group) return;
     var active = holdingPlan() && !menu.open && !upg.open && !isUiBlocked() &&
@@ -3443,8 +3453,24 @@ window.BrixBuilding = (function () {
       ghost.group.visible = false;
       ghost.shown = false;
       ghost.plan = null;
+      _ghostDirty = true;
       return;
     }
+    var nowMs = performance.now();
+    var moved = _ghostDirty || (nowMs - _ghostLastMs) > 250 ||
+      Math.abs(_camera.position.x - _ghostLastO.x) > 0.02 ||
+      Math.abs(_camera.position.y - _ghostLastO.y) > 0.02 ||
+      Math.abs(_camera.position.z - _ghostLastO.z) > 0.02;
+    _camera.getWorldDirection(_ghostDirTmp);
+    if (!moved && (Math.abs(_ghostDirTmp.x - _ghostLastD.x) > 0.003 ||
+                   Math.abs(_ghostDirTmp.y - _ghostLastD.y) > 0.003 ||
+                   Math.abs(_ghostDirTmp.z - _ghostLastD.z) > 0.003)) moved = true;
+    if (!moved && ghost.planTy === current) return;  // сцена не менялась — без луча
+    _ghostDirty = false;
+    _ghostLastMs = nowMs;
+    _ghostLastO.copy(_camera.position);
+    _ghostLastD.copy(_ghostDirTmp);
+    ghost.planTy = current;
     ray.setFromCamera(center2, _camera);
     ray.far = MAX_PLACE_DIST;
     // луч: рельеф + уже поставленные палубы/стены (целиться можно и в дом)
@@ -4242,8 +4268,13 @@ window.BrixBuilding = (function () {
   function pieceInfo(id) {
     var en = pieceById.get(String(id || ''));
     if (!en) return null;
+    /* ✅ v0.13.0: + hp/max — чтобы киянка НЕ списывала ресурсы за удар
+       по уже целой детали (проверка ДО оплаты) */
+    var max = buildMaxHpTier(en.rec.ty, en.rec.tier);
+    var hp = pieceHp.get(en.rec.id);
+    if (hp === undefined) hp = (en.rec.hp !== undefined ? en.rec.hp : max);
     return { id: en.rec.id, ty: en.rec.ty, group: en.group,
-      tier: en.rec.tier };   /* ✅ v0.9.5: тир — для звука удара */
+      tier: en.rec.tier, hp: hp, max: max };   /* ✅ v0.9.5: тир — для звука удара */
   }
   function localHit(id, tool) {
     var en = pieceById.get(String(id || ''));
@@ -4262,6 +4293,58 @@ window.BrixBuilding = (function () {
     pieceHp.set(en.rec.id, hp);
     en.rec.hp = hp;
     return { id: en.rec.id, hp: hp, max: max };
+  }
+  /* ============================================================
+     ✅ v0.13.0 РЕМОНТ КИЯНКОЙ (ЛКМ): удар киянкой по постройке
+     ВОССТАНАВЛИВАЕТ +40 хп и списывает ЧУТЬ-ЧУТЬ ресурсов — по 4 единицы
+     КАЖДОГО материала, из которого сделана деталь на её текущем уровне:
+     верстак (дерево+скраб) → 4 дерева + 4 скраба за удар; деревянная
+     стена → 4 дерева; каменная → 4 камня; металлическая → 4 фрагмента;
+     печка → 4 камня; сундук → 4 дерева; дверь → 4 дерева + 4 металла;
+     спальный мешок → 4 ткани. Полное хп — удар НЕ списывает ресурсы.
+     В мультиплеере ХП авторитет СЕРВЕРА: клиент шлёт 'brep' (сервер
+     добавляет +40, раздаёт 'bhp' всем и пишет на диск), ресурсы
+     списываются у игрока (как при улучшении по Z).
+     ============================================================ */
+  var REPAIR_CHUNK = 4;        // единиц КАЖДОГО материала за один удар
+  var REPAIR_HP = 40;          // хп за один удар киянкой
+  function repairCostFor(ty, tier) {
+    var c = null;
+    if (UPG_PIECES[ty]) {
+      var table = UPG_COST[ty];
+      var t = (tier === undefined || tier === null) ? 0 : Math.max(0, Math.min(3, tier | 0));
+      c = table[t];
+    } else c = INSTALL_COST[ty];
+    if (!c) return null;
+    var out = {};
+    for (var k in c) out[k] = REPAIR_CHUNK;
+    return out;
+  }
+  /* списать ресурсы за удар киянкой (БЕЗ изменения хп). false — не хватило
+     (payCost сам покажет тост «Не хватает ресурсов: …») */
+  function hammerPay(id) {
+    var en = pieceById.get(String(id || ''));
+    if (!en) return false;
+    var cost = repairCostFor(en.rec.ty, en.rec.tier);
+    if (!cost) return false;
+    return payCost(cost);
+  }
+  /* соло/вкладки: списать ресурсы и СРАЗУ починить локально.
+     {full:true} — деталь уже целая (ресурсы НЕ списаны);
+     {paid:false} — не хватило ресурсов (тост уже показан) */
+  function hammerRepair(id, amount) {
+    var en = pieceById.get(String(id || ''));
+    if (!en) return null;
+    var max = buildMaxHpTier(en.rec.ty, en.rec.tier);
+    var hp = pieceHp.get(en.rec.id);
+    if (hp === undefined) hp = (en.rec.hp !== undefined ? en.rec.hp : max);
+    if (hp >= max) return { id: en.rec.id, full: true, hp: hp, max: max };
+    if (!hammerPay(id)) return { id: en.rec.id, paid: false };
+    hp = Math.round(Math.min(max, hp + (amount || REPAIR_HP)) * 1000) / 1000;
+    pieceHp.set(en.rec.id, hp);
+    en.rec.hp = hp;
+    return { id: en.rec.id, paid: true, repaired: true, hp: hp, max: max,
+             ty: en.rec.ty, tier: en.rec.tier };
   }
   /* ✅ v0.4.31: остаток хп, присланное СЕРВЕРОМ ('bhp' — идёт всем игрокам,
      не только бьющему). Пишем и в pieceHp (ХП-бар прицела), и в rec.hp
@@ -5249,6 +5332,12 @@ window.BrixBuilding = (function () {
         var burning = en.rec.on ? 1 : 0;
         en.fire.intensity += ((burning * (1.3 + Math.sin(performance.now() * 0.011) * 0.25)) -
           en.fire.intensity) * Math.min(1, dt * 5);
+        /* ✅ v0.13.0 OPT (FPS): негорящие печки ВЫКЛЮЧАЮТ свет целиком
+           (visible=false) — раньше у КАЖДОЙ печки свет висел в сцене с
+           intensity=0 и платил фрагментный шейдер ВСЕХ материалов города.
+           Как у городских фонарей (city.js). Переключение меняет число
+           источников → разовая пересборка шейдеров при розжиге (кэшируется) */
+        en.fire.visible = en.fire.intensity > 0.03;
         if (en.body && en.body.material) {
           en.body.material.emissiveIntensity +=
             ((burning * (0.5 + Math.sin(performance.now() * 0.008) * 0.14)) -
@@ -5369,6 +5458,11 @@ window.BrixBuilding = (function () {
     isUiBlocked: isUiBlocked,           // клавиатура замка/перелаз — гасят движение
     /* ✅ v0.9.4: СИСТЕМА УЛУЧШЕНИЯ (киянка + Z) */
     holdingHammer: holdingHammer,       // киянка в руках?
+    /* ✅ v0.13.0 ремонт киянкой (ЛКМ по постройке) */
+    repairCostFor: repairCostFor,       // стоимость удара {item: 4} по тиру детали
+    hammerPay: hammerPay,               // списать ресурсы удара (для заявки 'brep')
+    hammerRepair: hammerRepair,         // списать + починить локально (соло/вкладки)
+    REPAIR_HP: function () { return REPAIR_HP; },
     toggleUpg: toggleUpg,               // Z с киянкой — колесо улучшений (true = обработано)
     isUpgOpen: function () { return upg.open; },
     upgClick: upgClick,                 // ЛКМ в колесе — улучшить
