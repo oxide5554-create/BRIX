@@ -34,6 +34,21 @@ window.BrixItems = {
     id: 'ironAxe', name: 'Железный топор', nameEn: 'Iron Axe',
     icon: BrixAx('assets/icons/iron_axe.png'), stackable: false, tool: 'ironAxe'
   },
+  /* ✅ v0.6.1 БУР (модель пользователя rust_jackhammer.glb →
+     assets/models/drill.glb, иконка — арта пользователя БУР.png):
+     пневматический отбойный молоток. ЛКМ (ЗАЖАТЬ) — БУРЕНИЕ:
+     ломает камень/железо/серу ОЧЕНЬ быстро — 20 единиц в секунду,
+     жила камня (60) рассыпается ЗА ~3 СЕКУНДЫ (см. gameworld.js
+     drillTick).
+     ✅ v0.6.2: синие перчатки из модели ВЫРЕЗАНЫ — бур держат
+     РОДНЫЕ руки рига (те же, что держат калаш/топор, IK по точкам
+     хвата из модели). Бурит ДАЖЕ ВОЗДУХ, ломает БОЧКИ и ДОМА,
+     УБИВАЕТ ИГРОКОВ (drillTick: бочка ~0.75 с, дом ~27 хп/с,
+     игрок 40 урона/с) */
+  drill: {
+    id: 'drill', name: 'Бур', nameEn: 'Jackhammer',
+    icon: BrixAx('assets/icons/drill.png'), stackable: false, tool: 'drill'
+  },
   /* ✅ v0.4.53 ФАКЕЛ (модель пользователя non-textured_burning_torch_4.glb
      → assets/models/torch.glb, оптимизирована: убрана анимация «Burning» —
      пламя СТАТИЧНОЕ и свет РОВНЫЙ, без мерцания):

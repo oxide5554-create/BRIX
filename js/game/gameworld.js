@@ -92,6 +92,34 @@ window.BrixGameWorld = (function () {
   var IRON_AXE_WOOD = 4;    // древесины за удар железным топором
   var STONE_PICK_YIELD = 2; // единиц за удар каменной киркой (камень/сера/железо)
   var IRON_PICK_YIELD = 4;  // единиц за удар железной киркой
+  /* ✅ v0.6.1 БУР (assets/models/drill.glb, модель пользователя):
+     НЕПРЕРЫВНОЕ бурение при ЗАЖАТОЙ ЛКМ. Каждые DRILL_TICK жила
+     теряет DRILL_YIELD = 20 единиц В СЕКУНДУ: жила камня (60)
+     ломается ЗА ~3 СЕКУНДЫ, железа (40) — за 2, серы (20) — за 1.
+     Тряска рук + бур идёт вперёд (firstperson.js setDrilling),
+     звук — луп мотора + стук камня. Результат серверу — раз в
+     0.5 с (y клампится ≤ 8, остаток l сервер ДОВЕРЯЕТ, как у кирки)
+     ✅ v0.6.2 БУР ЛОМАЕТ ВСЁ (просьба игрока):
+     · БУРИТ ДАЖЕ ВОЗДУХ — мотор, тряска и толчок вперёд работают
+       при зажатой ЛКМ ДАЖЕ если перед носом ничего нет;
+     · БОЧКИ — урон DRILL_BAR (2) раз в DRILL_BAR_ACC (0.25 с —
+       равен серверному лимиту 4 удара/с): бочка 6 хп за ~0.75 с;
+     · ДОМА (постройки) — BUILD_DMG.drill (4) раз в DRILL_BLD_ACC
+       (0.15 с) ≈ 27 хп/с: деревянная стена 250 хп за ~9 с;
+     · ИГРОКИ — ПВП урон DRILL_PVP (4) КАЖДЫЙ тик (0.1 с) = 40/с,
+       в голову полный, в тело половина (dmgByZone) — игрок
+       100 хп падает за ~2.5 с удержания прицела на голове;
+     побеждает БЛИЖАЙШАЯ цель (один луч: стена честно заслоняет
+     руду/игрока за ней) */
+  var DRILL_TICK = 0.1;       // тик бурения (сек)
+  var DRILL_YIELD = 2;        // ресурса за тик (× 10 тиков/с = 20/с)
+  var DRILL_NET_ACC = 0.5;    // период отправки результата серверу (сек)
+  var DRILL_CLATTER = 0.2;    // период «стука» зубила по камню (сек)
+  /* ✅ v0.6.2: бур против бочек/построек/игроков */
+  var DRILL_BAR = 2;          // урон бочке за удар (× 4/с = 8/с: 6 хп за 0.75 с)
+  var DRILL_BAR_ACC = 0.25;   // период ударов по бочке (= серверному лимиту)
+  var DRILL_BLD_ACC = 0.15;   // период bhit по постройке (≈ 27 хп/с)
+  var DRILL_PVP = 4;          // урон игроку за тик бурения (0.1 с) = 40/с
   var lastSwingKind = 'atk1'; // ✅ v0.3.0: последняя анимация удара (для сети)
 
   /* ✅ v0.4.5 РЕВОЛЬВЕР — стрельба, обойма, ПвП:
@@ -111,7 +139,9 @@ window.BrixGameWorld = (function () {
   var RELOAD_DUR = 1.8;      // длительность перезарядки (= anim в firstperson.js; ✅ v0.9.5: 1.8 — руки стали быстрее)
   var RELOAD_SLOW = 0.45;    // множитель скорости во время перезарядки
   /* урон В ГОЛОВУ инструментами за удар: каменный топор 13, каменная кирка 14,
-     железные топор/кирка 24 (в тело — половина: 7/7/12/12) */
+     железные топор/кирка 24 (в тело — половина: 7/7/12/12).
+     ✅ v0.6.2 бур в ПвП бьёт НЕПРЕРЫВНО: DRILL_PVP за тик (drillTick),
+     в drillTick — не через MELEE_HEAD (это таблица для замахов) */
   var MELEE_HEAD = { axe: 13, pickaxe: 14, ironAxe: 24, ironPickaxe: 24 };
   var PLAYER_MAX_HP = 100;
   var SHOOT_RANGE = 200;     // дальность пули
@@ -630,7 +660,9 @@ window.BrixGameWorld = (function () {
         /* ✅ v0.4.46: шприц — руки держат его наготове (модель шприца) */
         tool === 'syringe' ||
         /* ✅ v0.9.4: КИЯНКА — улучшение построек (колесо по Z) */
-        tool === 'hammer' ? tool : null);
+        tool === 'hammer' ||
+        /* ✅ v0.6.1: БУР — модель с запечёнными руками держится сама */
+        tool === 'drill' ? tool : null);
       /* ✅ v0.4.60 СКИНЫ — КОСТЮМЫ: обёртка в руках — по СКИНУ слота
          (slot.skin = 'exkimo' → шоколадный «Экскимо» и т.д.), null — обычная */
       try {
@@ -677,6 +709,10 @@ window.BrixGameWorld = (function () {
        (Stone Hit), железо — звонкий лязг (Metal Hit по бочке) */
     BrixSfx.load('stoneHit', sfxUrl('assets/sfx/stone/stone_hit_1.wav'));
     BrixSfx.load('barrelMetalHit', sfxUrl('assets/sfx/boch/metal_hit.wav'));
+    /* ✅ v0.6.1 БУР: луп МОТОРА отбойника (синтез, 2 с — рев двигателя +
+       стук поршня ~27 Гц + пневмо-шипение). Играется при бурении
+       (drillMotorOn/Off — см. drillTick), громкость ведёт вызывающий */
+    BrixSfx.load('drillLoop', sfxUrl('assets/sfx/drill/drill_loop.ogg'));
     // ✅ v0.4.5: звуки револьвера (выстрел с хвостом + перезарядка)
     BrixSfx.load('revShot', sfxUrl('assets/sfx/revolver/shot.wav'));
     BrixSfx.load('revReload', sfxUrl('assets/sfx/revolver/reload.wav'));
@@ -870,8 +906,10 @@ window.BrixGameWorld = (function () {
       if (bp) { L._barrelPos[id] = { x: bp.x, z: bp.z }; }
       L.hp[id] = (L.hp[id] === undefined ? 6 : L.hp[id]) -
         /* ✅ v0.4.44: бочка 6 хп — камень/кулак 1 (6 ударов), железо 1.5 (4) —
-           ТА ЖЕ ТАБЛИЦА, что у сервера (case 'bhit') */
-        ((tool === 'ironAxe' || tool === 'ironPickaxe') ? 1.5 : 1);
+           ТА ЖЕ ТАБЛИЦА, что у сервера (case 'bhit').
+           ✅ v0.6.2: бур — 2 за удар (3 удара, бочка за ~0.75 с) */
+        (tool === 'drill' ? 2
+          : (tool === 'ironAxe' || tool === 'ironPickaxe') ? 1.5 : 1);
       var hpMsg = { t: 'bhp', id: id, hp: Math.max(L.hp[id], 0) };
       var brkMsg = null;
       if (L.hp[id] <= 0) {
@@ -1365,13 +1403,18 @@ window.BrixGameWorld = (function () {
          BrixBuilding.toggleMenu) и не открыты другие меню.
          ✅ v0.9.4 КИЯНКА: Z с киянкой открывает КОЛЕСО УЛУЧШЕНИЙ
          (Дерево/Камень/Металл по постройке под прицелом) */
-      if (e.code === 'KeyZ' && !isInvOpen() && !isLootOpen() && window.BrixBuilding) {
-        if (!(BrixBuilding.toggleUpg && BrixBuilding.toggleUpg())) {
-          BrixBuilding.toggleMenu();
-        }
-      }
-    });
+if (e.code === 'KeyZ' && !isInvOpen() && !isLootOpen() && window.BrixBuilding) {
+    if (!(BrixBuilding.toggleUpg && BrixBuilding.toggleUpg())) {
+        BrixBuilding.toggleMenu();
+    }
+}
 
+// ✅ ОСМОТР ПРЕДМЕТА НА B (не конфликтует с чатом на T)
+if (e.code === 'KeyB' && !dead && BrixGame.state.phase === 'playing' &&
+    !isInvOpen() && !isLootOpen() && !isMiniOpen()) {
+    if (hands && hands.playInspect) hands.playInspect();
+}
+});
     /* ✅ v0.5.26: страховочные таймеры открытия ящиков (cbid → timer)
        и последний ЗАКРЫТЫЙ игроком лутбокс — чтобы не переоткрывать */
     var crateOpenTimers = {};
@@ -1934,6 +1977,268 @@ window.BrixGameWorld = (function () {
     }
 
     /* ============================================================
+       ✅ v0.6.1 БУР — НЕПРЕРЫВНОЕ БУРЕНИЕ (ЛКМ ЗАЖАТА, бур в руках):
+       · каждые DRILL_TICK (0.1 с) луч из центра экрана ищет жилу —
+         те же decor.oreTargets, что у кирки;
+       · нашёл — hands.setDrilling(true): бур и руки ИДУТ ВПЕРЁД и
+         ТРЯСУТСЯ (firstperson.js placeDrill), жила теряет DRILL_YIELD
+         за тик = 20 единиц в секунду (камень 60 — ЗА ~3 СЕКУНДЫ);
+       · звук: луп мотора drillLoop + «стук» зубила по камню 5/с;
+       · отпустил ЛКМ / сменил предмет — stopDrilling (мотор гаснет,
+         руки возвращаются, накопленный урон серверу);
+       · сеть: копим урон и шлём раз в DRILL_NET_ACC (y ≤ 8 — сервер
+         клампит, остаток l ДОВЕРЯЕТ, как у кирки — см. applyHit).
+       ✅ v0.6.2 БУРИТ ВСЁ: мотор и тряска работают ДАЖЕ ПО ВОЗДУХУ
+         (луч ни во что не упёрся — setDrilling(true) всё равно),
+         а если луч попал в БЛИЖАЙШУЮ цель, бур наносит урон ей:
+         бочка (hitProp 'drill', 0.25 с) → постройка (bhit 'drill',
+         0.15 с) → игрок (phit DRILL_PVP каждый тик). Руда — первой
+         по дистанции, как и всё остальное (один луч на всех).
+       ============================================================ */
+    var drillAcc = 0, drillNetT = 0, drillClatT = 0, drillPickT = 0;
+    /* ✅ v0.6.2: троттлинг урона по бочкам/постройкам + звук ПвП-тиков */
+    var drillBarT = 0, drillBldT = 0, drillPvpSndT = 0;
+    var drillNetRec = null, drillNetAmt = 0;
+    var drillPickAcc = 0, drillPickId = null;
+    var drillMotorSrc = null, drillMotorGain = null;
+
+    /** бур в ВЫБРАННОМ слоте хотбара? (как rifleSlot у калаша) */
+    function drillSlot() {
+      var sel = inventory.getSelectedItem();
+      return (sel && sel.tool === 'drill') ? sel : null;
+    }
+
+    /* мотор бура: луп со СВОИМ GainNode — клик-free старт/стоп
+       (как гул переработчика recycler.js) */
+    function drillMotorOn() {
+      if (drillMotorSrc) return;
+      var C = BrixSfx.context && BrixSfx.context();
+      var buf = BrixSfx.buffer && BrixSfx.buffer('drillLoop');
+      if (!C || !buf) return;
+      var src = C.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      var g = C.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, C.ctx.currentTime);
+      g.gain.linearRampToValueAtTime(0.42, C.ctx.currentTime + 0.06);
+      src.connect(g); g.connect(C.master);
+      src.start();
+      drillMotorSrc = src; drillMotorGain = g;
+    }
+    function drillMotorOff() {
+      if (!drillMotorSrc) return;
+      try {
+        var C = BrixSfx.context && BrixSfx.context();
+        if (C && drillMotorGain) {
+          drillMotorGain.gain.cancelScheduledValues(C.ctx.currentTime);
+          drillMotorGain.gain.setValueAtTime(
+            Math.max(0.0001, drillMotorGain.gain.value), C.ctx.currentTime);
+          drillMotorGain.gain.linearRampToValueAtTime(0.0001, C.ctx.currentTime + 0.10);
+          drillMotorSrc.stop(C.ctx.currentTime + 0.12);
+        } else {
+          drillMotorSrc.stop();
+        }
+      } catch (eMo) { /* источник мог остановиться сам */ }
+      drillMotorSrc = null; drillMotorGain = null;
+    }
+
+    /** накопленный урон по жиле — серверу (и остаток l он доверяет) */
+    function drillNetFlush() {
+      if (!drillNetRec || drillNetAmt <= 0) { drillNetRec = null; drillNetAmt = 0; return; }
+      var rec = drillNetRec;
+      var broke = (rec.left !== undefined && rec.left <= 0) ? 1 : 0;
+      BrixNet.sendHit('ore', rec.type, rec.i, Math.min(8, drillNetAmt),
+        rec.left !== undefined ? rec.left : null, broke, 1);
+      drillNetRec = null; drillNetAmt = 0;
+    }
+
+    /** бурение кончилось (ЛКМ отпустили/жилы нет/сменил предмет) */
+    function stopDrilling() {
+      if (hands.setDrilling) hands.setDrilling(false);
+      drillNetFlush();
+      drillMotorOff();
+      /* ✅ v0.6.2: сброс троттлингов бочек/построек/ПвП-звука */
+      drillBarT = 0; drillBldT = 0; drillPvpSndT = 0;
+    }
+
+    /** тик бурения — зовёт tickCombat, пока mouseDown и бур в руках */
+    function drillTick(dt) {
+      if (dead || BrixGame.state.phase !== 'playing' || !drillSlot()) {
+        stopDrilling(); return;
+      }
+      drillAcc += dt;
+      if (drillAcc < DRILL_TICK) return;
+      drillAcc = Math.min(drillAcc - DRILL_TICK, DRILL_TICK);
+      /* ✅ v0.6.2 БУРИТ ДАЖЕ ВОЗДУХ: мотор, тряска и толчок рук вперёд
+         работают при зажатой ЛКМ ВСЕГДА — независимо от того, во что
+         упёрся луч. Урон ниже — только если луч во что-то попал */
+      if (hands.setDrilling) hands.setDrilling(true);
+      drillMotorOn();
+      raycaster.setFromCamera(screenCenter, camera);
+      raycaster.far = TOOL_RANGE;
+      raycaster.camera = camera;   // ✅ спрайты (ник/хп) требуют camera
+      /* ✅ v0.6.2: ОДИН ЛУЧ ПО ВСЕМ целям — руда, бочки/ящики,
+         постройки, игроки. Побеждает БЛИЖАЙШЕЕ пересечение: стена
+         честно заслоняет руду/игрока за ней (как у hitWithTool) */
+      var targets = [];
+      if (decor && decor.oreTargets) {
+        for (var i = 0; i < decor.oreTargets.length; i++) {
+          targets.push(decor.oreTargets[i].mesh);
+        }
+      }
+      if (window.BrixProps) {
+        var bt = BrixProps.barrelTargets();
+        for (var b1 = 0; b1 < bt.length; b1++) targets.push(bt[b1]);
+      }
+      if (window.BrixBuilding) {
+        var bgs = BrixBuilding.hitTargets();
+        for (var b2 = 0; b2 < bgs.length; b2++) targets.push(bgs[b2]);
+      }
+      for (var pk in remotes) {
+        /* ✅ v0.5.2: на арене инструменты не бьют своих (одна команда) */
+        if (!remotes[pk].dead && !pvpMode) targets.push(remotes[pk].group);
+      }
+      if (!targets.length) return;              // мотор всё равно работает
+      var hits = raycaster.intersectObjects(targets, true);
+      if (!hits.length || hits[0].distance > TOOL_RANGE) return;   // бурим воздух
+      var first = hits[0];
+      /* ✅ 'shake' тоже бурим: жила трясётся ПОСЛЕ каждого тика — если её
+         здесь отбраковывать, бурение прерывалось бы каждый тик (мотор
+         глох бы 5 раз в секунду). Отбраковываем только «gone» (скрыта) */
+      var ore = findOreByHit(first.object, first.instanceId);
+      if (ore && (ore.state === 'alive' || ore.state === 'shake')) {
+        /* ===== РУДА (камень/железо/сера) — как в v0.6.1 ===== */
+        /* крошь и искры из точки бурения (как при ударе кирки) */
+        if (window.BrixParticles) {
+          var dpt = (first && first.point)
+            ? { x: first.point.x, y: first.point.y, z: first.point.z }
+            : { x: ore.x, y: (ore.y || 0) + 0.8, z: ore.z };
+          BrixParticles.fx.stone(dpt);
+          if (Math.random() < 0.5) {
+            BrixParticles.chunks(dpt, [0x8a877f, 0x6c6962], 2, 0.05, 2.6);
+          }
+        }
+        /* «стук» зубила по камню — реже лупа мотора */
+        drillClatT += DRILL_TICK;
+        if (drillClatT >= DRILL_CLATTER) {
+          drillClatT = 0;
+          BrixSfx.play(stoneHits[Math.floor(Math.random() * stoneHits.length)],
+            { volume: 0.5, jitter: 0.14 });
+        }
+        /* ресурс за тик (не снять больше, чем в жиле осталось) */
+        var itemId = ore.type === 'iron' ? 'iron'
+                   : ore.type === 'sulfur' ? 'sulfur' : 'stone';
+        var amount = DRILL_YIELD;
+        if (ore.left !== undefined && ore.left < amount) amount = Math.max(ore.left, 0);
+        if (amount <= 0) return;
+        inventory.addItem(itemId, amount);
+        drillPickAcc += amount;
+        drillPickId = itemId;
+        if (ore.left !== undefined) ore.left -= amount;
+        ore.shakeT = 0.2;
+        ore.state = 'shake';
+        /* «+N камень» — суммарно, раз в 0.5 с (не спамим при 10 тиках/с) */
+        drillPickT += DRILL_TICK;
+        if (drillPickT >= 0.5 && drillPickAcc > 0) {
+          inventory.showPickup(drillPickId, drillPickAcc);
+          drillPickAcc = 0; drillPickId = null; drillPickT = 0;
+        }
+        /* жила ИССЯКЛА — рассыпание как у кирки (hideOre даёт эффект) */
+        if (ore.left !== undefined && ore.left <= 0) {
+          drillNetFlush();                    // досылаем накопленный урон
+          decor.hideOre(ore);
+          BrixSfx.play('stoneBreak', { volume: 0.95 });
+          if (BrixNet.mode !== 'server' && window.BrixRewards) {
+            BrixRewards.gain(ore.type === 'stone' ? 30 : 15,
+              BrixState.t('rw.src.' + ore.type));
+          }
+          BrixNet.sendHit('ore', ore.type, ore.i, Math.min(8, amount), 0, 1, 1);
+          drillNetRec = null; drillNetAmt = 0;
+          return;
+        }
+        /* сеть: копим урон и шлём раз в DRILL_NET_ACC */
+        if (drillNetRec !== ore) { drillNetFlush(); drillNetRec = ore; }
+        drillNetAmt += amount;
+        drillNetT += DRILL_TICK;
+        if (drillNetT >= DRILL_NET_ACC) {
+          drillNetT = 0;
+          drillNetFlush();
+        }
+        return;
+      }
+      /* =========================================================
+         ✅ v0.6.2 БОЧКИ/ЯЩИКИ: бур крошит бочку за ~0.75 с
+         (DRILL_BAR=2 × 4 удара/с). Ящик ЛКМ не ломается (реагирует
+         только на F, как у hitWithTool) — пропускаем к другим целям */
+      if (window.BrixProps) {
+        var prop = BrixProps.findProp(first.object);
+        if (prop && prop.kind === 'barrel') {
+          drillBarT += DRILL_TICK;
+          if (drillBarT >= DRILL_BAR_ACC) {   // = серверному лимиту 4 удара/с
+            drillBarT = 0;
+            if (window.BrixParticles && first.point) {
+              BrixParticles.fx.metal({ x: first.point.x, y: first.point.y, z: first.point.z });
+            }
+            hitProp(prop, 'drill');           // звук metalHit внутри
+          }
+          return;
+        }
+      }
+      /* =========================================================
+         ✅ v0.6.2 ДОМА (постройки): бур снимает BUILD_DMG.drill (4)
+         раз в DRILL_BLD_ACC (0.15 с) ≈ 27 хп/с — деревянный дом
+         ломается за секунды. Сервер авторитетен ('bhit' tool=drill),
+         в соло/вкладках — localHit. Пыль/звук по материалу детали */
+      if (window.BrixBuilding) {
+        var piece = BrixBuilding.findPiece(first.object);
+        if (piece) {
+          drillBldT += DRILL_TICK;
+          if (drillBldT >= DRILL_BLD_ACC) {
+            drillBldT = 0;
+            var pi = BrixBuilding.pieceInfo(piece.id);
+            var hitTier = (pi && pi.tier !== undefined && pi.tier !== null) ? pi.tier : 1;
+            BrixSfx.play(hitTier === 3 ? 'barrelMetalHit'
+              : (hitTier === 2 ? 'stoneHit' : 'chop1'),
+              { volume: 0.6, jitter: 0.08 });
+            if (window.BrixParticles && first.point) {
+              var bfx = hitTier === 3 ? BrixParticles.fx.metal
+                : (hitTier === 2 ? BrixParticles.fx.stone : BrixParticles.fx.wood);
+              bfx.call(BrixParticles.fx, { x: first.point.x, y: first.point.y, z: first.point.z });
+            }
+            if (BrixNet.mode === 'server') {
+              BrixNet.send({ t: 'bhit', id: piece.id, tool: 'drill' });
+            } else {
+              var lh = BrixBuilding.localHit(piece.id, 'drill');
+              if (lh && lh.dead) BrixSfx.play('chop2', { volume: 0.9 });
+              else if (lh) onBuildHp(lh);
+            }
+          }
+          return;
+        }
+      }
+      /* =========================================================
+         ✅ v0.6.2 ИГРОКИ: ПВП урон КАЖДЫЙ тик (DRILL_PVP = 4 → 40/с,
+         голова полный, тело половина — dmgByZone, как у инструментов).
+         Сервер: MELEE_CAP.drill = 4 (потолок за сообщение), дистанция
+         ≤ 6 м. Хит-маркер и звук — раз в 0.2 с (не спамим 10 раз/с) */
+      var victim = findPid(first.object);
+      if (victim && remotes[victim] && !remotes[victim].dead) {
+        var mzone = hitZone(first.point, remotes[victim]);
+        var mdmg = dmgByZone(DRILL_PVP, mzone);
+        /* ✅ v0.4.28: + w — в меню смерти жертвы («БУР»), hs — «В ГОЛОВУ» */
+        BrixNet.sendPhit(victim, mdmg, 'melee', 'drill', mzone === 'head' ? 1 : 0);
+        drillPvpSndT += DRILL_TICK;
+        if (drillPvpSndT >= 0.2) {
+          drillPvpSndT = 0;
+          if (window.BrixHitmarker) BrixHitmarker.show(mzone, { big: mzone === 'head' });
+          BrixSfx.play('metalHit', { volume: 0.5, jitter: 0.1 });
+        }
+        return;
+      }
+      /* бурим ВОЗДУХ/неизвестное — мотор уже работает, урона нет */
+    }
+
+    /* ============================================================
        ✅ v0.10.0 КАКТУСЫ: удар (любой инструмент и кулак) по мешам
        Сагуаро — точный рейкаст по геометрии растения (не по круглому
        коллайдеру, поэтому «ломается точнее»). Запас — удары (6; железные
@@ -2024,6 +2329,10 @@ window.BrixGameWorld = (function () {
       //    просто ничего не делает. Деревья/руды/постройки/игроки — мимо.
       var selT = inventory.getSelectedItem();
       if (selT && selT.tool === 'torch') return;
+      /* ✅ v0.6.1 БУР: НЕ МАШЕТ — урон тикает непрерывно, пока ЛКМ
+         зажата (mouseDown → drillTick в tickCombat). Клик по бочку и
+         замах анимаций не нужен: бур всегда «работает» на удержании */
+      if (selT && selT.tool === 'drill') return;
       if (toolCooldown > 0) return;
       var sel0 = inventory.getSelectedItem();
       var tool0 = sel0 && sel0.tool;
@@ -2031,11 +2340,17 @@ window.BrixGameWorld = (function () {
       //    одним ударом вперёд (atk1), точно как железный топор;
       //    железный топор — один удар atk1;
       //    каменный топор и каменная кирка — два чередующихся замаха (как раньше)
-      var kind;
-      if (tool0 === 'ironPickaxe' || tool0 === 'ironAxe' || tool0 === 'hammer') kind = 'atk1';
-      else kind = (swingCounter++ % 2 === 0) ? 'atk1' : 'atk2';
-      lastSwingKind = kind;
-      hands.triggerSwing(kind);
+var isFront = (swingCounter++ % 2 === 0);
+var kind;
+if (tool0 === 'pickaxe' || tool0 === 'ironPickaxe') {
+    kind = isFront ? 'atkP' : 'atkPSide';
+} else if (tool0 === 'hammer') {
+    kind = isFront ? 'atkHFront' : 'atkHSide';
+} else {
+    kind = isFront ? 'atk1' : 'atk2';
+}
+lastSwingKind = kind;
+hands.triggerSwing(kind);
       /* ✅ v0.13.0 КУЛДАУН УДАРА = ДЛИТЕЛЬНОСТЬ АНИМАЦИИ: раньше toolCooldown
          никогда не ставился (проверка на :1978 была мёртвой) — ЛКМ спамилась
          без ограничений и каждый клик был удар. Теперь замах atk1/atk2
@@ -4543,6 +4858,12 @@ window.BrixGameWorld = (function () {
       // каждый тик, кулдаун AK_FIRE_CD (0.10 с) не даёт спамить
       // ✅ v0.4.35: томпсон — тоже автоогонь (кулдаун 0.075 с)
       if (mouseDown && (rifleSlot() || tpSlot())) tryShoot();
+      /* ✅ v0.6.1 БУР: ЛКМ зажата + бур в руках — НЕПРЕРЫВНОЕ БУРЕНИЕ
+         (тик 0.1 с, hands.setDrilling даёт тряску и толчок вперёд).
+         Отпустили ЛКМ / сменили предмет — stopDrilling сбрасывает
+         мотор, тряску и досылает накопленный урон серверу */
+      if (mouseDown && drillSlot()) drillTick(dt);
+      else stopDrilling();
       if (shootCd > 0) shootCd = Math.max(0, shootCd - dt);
       /* ✅ v0.11.1: всплеск разброса сдувается БЫСТРО (0.12/с — было
          0.05/с: крестик разъезжался на долгие секунды), подброс камеры
@@ -5950,7 +6271,10 @@ window.BrixGameWorld = (function () {
              оружие покачивается в такт шагам (opts читает firstperson.js) */
           hands.update(dt, { speed: mv.moving ? (mv.sprint ? 4.8 : 2.9) : 0,
             onGround: mv.onGround, sprint: mv.sprint,
-            bobPhase: controls._bobPhase, moving: mv.moving });
+            bobPhase: controls._bobPhase, moving: mv.moving,
+            /* ✅ v0.6.3: углы камеры для ПАРАЛЛАКС-SWAY калаша
+               (передняя часть оружия двигается быстрее задней) */
+            yaw: controls.yaw, pitch: controls.pitch });
           /* ✅ v0.4.42 СЛЕДЫ: идёшь по песку/снегу — остаются следы
              (максимум 50, старые тают первыми); чужие игроки — тоже */
           if (window.BrixFootprints) {

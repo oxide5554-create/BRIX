@@ -254,6 +254,7 @@ window.BrixI18N = (function () {
     'wep.ak': 'Калаш',
     'wep.shotgun': 'Дробовик',
     'wep.thompson': 'Томпсон',   // ✅ v0.4.35
+    'wep.drill': 'Бур',   // ✅ v0.6.1
     'wep.c4': 'С4',   // ✅ v0.4.41 (взрыв)
     'death.hs': ' · В ГОЛОВУ',   // ✅ v0.4.40 хит-маркеры: метка в меню смерти
     'loot.title': 'ЯЩИК',
@@ -712,6 +713,7 @@ window.BrixI18N = (function () {
     'wep.ak': 'Kalash (AK)',
     'wep.shotgun': 'Shotgun',
     'wep.thompson': 'Thompson',   // ✅ v0.4.35
+    'wep.drill': 'Jackhammer',   // ✅ v0.6.1
     'wep.c4': 'C4',   // ✅ v0.4.40
     'death.hs': ' · HEADSHOT',   // ✅ v0.4.40 hitmarkers: death screen tag
     'loot.title': 'CRATE',

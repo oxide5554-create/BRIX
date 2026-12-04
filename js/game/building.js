@@ -451,7 +451,12 @@ window.BrixBuilding = (function () {
      server.js в case 'c4boom' — туда BUILD_DMG.c4 НЕ добавляем, чтобы
      подделанный bhit не ломал стены одним ударом */
   var BUILD_DMG = { axe: 0.2, pickaxe: 0.25, ironPickaxe: 0.5, ironAxe: 1 / 3,
-    c4: 400 };
+    c4: 400,
+    /* ✅ v0.6.2: бур ломает ПОСТРОЙКИ (просьба игрока) — 4 хп за тик
+       DRILL_BLD_ACC (0.15 с) ≈ 27 хп/с: хворост 10 хп мгновенно,
+       дерево 250 хп за ~9 с, камень 500 за ~19 с, металл 1000 за ~37 с.
+       ТА ЖЕ цифра на сервере (BUILD_DMG в server.js case 'bhit') */
+    drill: 4 };
   function buildMaxHp(ty) { return BUILD_MAX_HP[ty] || 300; }
 
   /* ============================================================

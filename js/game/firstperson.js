@@ -1,3014 +1,2788 @@
 // ============================================================
 //  brix • js/game/firstperson.js
-//  РУКИ ОТ 1-ГО ЛИЦА — порт scr/3d/firstPersonPlayer.js из
-//  репозитория (vldSL05/rust-like → oxide5554-create/-glm).
-//
-//  Подход РЕПОЗИТОРА (как в шутерах):
-//  - РУКИ БЕРУТСЯ ОТ 3D-МОДЕЛИ ИГРОКА (player_claude.glb):
-//    полный риг Mixamo, IK рук, пальцы обхватывают рукоять.
-//  - Руки + оружие рендерятся в ОТДЕЛЬНОЙ СЦЕНЕ поверх мира:
-//    handsScene + статичная handsCamera (renderer.clearDepth).
-//  - В 1-м лице видны только меши с материалом *arms*,
-//    остальное тело скрыто (_applyVisibility).
-//  - КАМЕННЫЙ ТОПОР (stone_axe.glb — та же модель, что в v0.2.3) и
-//    КАМЕННАЯ КИРКА (stone_pickaxe.glb) держит ОДНА правая рука,
-//    машут как раньше: atk1/atk2 (два чередующихся замаха).
-//  - ✅ v0.2.10 ЖЕЛЕЗНАЯ КИРКА (pickaxe.glb) — теперь ТОЖЕ ОДНА правая рука
-//    ТОЧНО КАК ТОПОР: тот же хват, тот же размер (0.58 м), ЛЕВАЯ РУКА СКРЫТА,
-//    удар atk1; голова кирки повёрнута ВПЕРЁД (а не влево)
-//  - ✅ v0.2.9 ЖЕЛЕЗНЫЙ ТОПОР (iron_axe.glb — модель пользователя
-//    simple_axe.glb) — ОДНА правая рука, машет ОДНИМ ударом atk1
-//    (без второго замаха), ЛЕВАЯ РУКА СКРЫТА: кости левой руки
-//    схлопываются (scale→0), в 1-м лице видна только правая рука.
-//  - Анимации: idle (дыхание) + atk1/atk2 (топор и каменная кирка) +
-//    atkP — удар железной кирки ПО ПРЯМОЙ (с v0.2.10 не используется).
-//
-//  ✅ v0.4.49 ШПРИЦ — ПОЛНОСТЬЮ СВОЯ АНИМАЦИЯ НА НАШЕМ РИГЕ (без ретаргета
-//  чужой модели, который делал руки гигантскими/«обрезаными» и ронял шприц
-//  с кисти): syringe.glb запекается в статичный предмет в ПРАВОЙ кисти
-//  (поршень-кнопка — отдельный меш), правая рука подносит шприц, левая
-//  подставляет предплечье, правая вдавливает иглу в левую руку.
-//  ✅ v0.4.6 РЕВОЛЬВЕР переделан: ствол вперёд (авто-ориентация), правая рука
-//  держит рукоять сбоку, левая — с левой стороны, руки не закрывают ствол.
-//  Настройка вживую: BrixFirstPerson.REV (см. блок REV ниже).
-//
-//  Публичный API (совместим со старым BrixFirstPerson):
-//    new BrixFirstPerson(camera, renderer)
-//    .loaded, .visible, .camera
-//    .setWeapon('axe'|'pickaxe'|'ironPickaxe'|'ironAxe'|'plan'|null) — оружие из хотбара
-//    .setVisible(bool)      — совместимость: топор вкл/выкл
-//    .triggerSwing('atk1'|'atk2')
-//    .update(dt, opts)
-//    .renderOverlay()       — рендер рук поверх мира (после renderer.render)
-//    .dispose()
+//  РУКИ ОТ 1-ГО ЛИЦА
 // ============================================================
 window.BrixFirstPerson = (function () {
 'use strict';
 var D = Math.PI / 180;
-// Хват топора (из preview-claude.html репозитория)
-var GRIP = { sS: 0.52, sC: 1.0, sT: 0.8, sG: 0.14, sX: 0.72, sP: 0.032, sR: 90,
-tilt: 12 };  /* ✅ v0.5.22: инструмент НАКЛОНЁН поперёк экрана (не «столбом»), град */
+
+var GRIP = { sS: 0.52, sC: 1.0, sT: 0.8, sG: 0.14, sX: 0.72, sP: 0.032, sR: 90, tilt: 12 };
 var ARMS_SCALE = 1.4;
-/* ✅ v0.4.27 РАЗМЕР КАК У ЖЕЛЕЗНОГО ТОПОРА (тест 0.4.26 «имба»):
-все инструменты в руках теперь 0.78 м — почти как калаш (0.85).
-Рукоять в кулаке, выросла сама модель. Вернуть как было: 0.55. */
-var AXE_TARGET_LEN = 0.84; // длина каменного топора в руке, м (v0.5.22: крупнее, было 0.78)
-var AXE_YAW = 0;           // доворот головы топора вокруг рукояти (град)
-// ✅ КАМЕННАЯ КИРКА — одна правая рука, машет как топор (как в v0.2.4)
+
+var AXE_TARGET_LEN = 0.84;
+var AXE_YAW = 0;
+
 var GRIP_SPICK = Object.assign({}, GRIP);
-var SPICK_TARGET_LEN = 0.84; // длина каменной кирки в руке, м (v0.5.22, было 0.78)
-var SPICK_YAW = 0;           // доворот головы вокруг рукояти (град)
-// ✅ v0.2.8 ЖЕЛЕЗНАЯ КИРКА была ДВУРУКОЙ
-// ✅ v0.2.10 железная кирка — ТОЧНО КАК ТОПОР: одна правая рука,
-//    левая скрыта, тот же хват и тот же размер рукояти в руке
+var SPICK_TARGET_LEN = 0.84;
+var SPICK_YAW = 0;
+
 var GRIP_PICKAXE = Object.assign({}, GRIP);
-var PICKAXE_TARGET_LEN = 0.84;   // длина железной кирки в руке, м (v0.5.22, было 0.78)
-var PICKAXE_PIVOT_Y = 0;         // сдвиг кирки по рукояти (в единицах модели)
-var PICKAXE_YAW = 0;             // ✅ v0.2.10: доворот головы кирки вокруг рукояти.
-// шипы кирки теперь ВПЕРЁД (по направлению удара),
-// а не влево-вправо (было 90 в v0.2.8/v0.2.9)
-// ✅ v0.2.9 ЖЕЛЕЗНЫЙ ТОПОР — одна правая рука, левая скрыта,
-// один удар atk1 (без бокового замаха atk2)
+var PICKAXE_TARGET_LEN = 0.84;
+var PICKAXE_PIVOT_Y = 0;
+var PICKAXE_YAW = 0;
+
 var GRIP_IRONAXE = Object.assign({}, GRIP);
-/* ✅ v0.4.26 ТЕСТ РАЗМЕРА: железный топор почти как КАЛАШ.
-Калаш в руках = 0.85 м (см. _attachRifle). Было 0.58 — «мелкий, руки
-торчат». Ставим 0.78 — почти как калаш, рукоять по-прежнему в кисти
-(fitToolLikeAxe держит нижний конец рукояти в ладони, растёт голова).
-Если надо тоньше — крути число, больше 0.85 не поднимать (перекроет экран). */
-var IRON_AXE_TARGET_LEN = 0.84;  // длина железного топора в руке, м (v0.5.22, было 0.78)
-var IRON_AXE_YAW = 180;          // ✅ v0.3.6: топор смотрит ВПЕРЁД (был развёрнут на игрока)
-// лезвие железного топора смотрит ВПЕРЁД-ВПРАВО
-// ТОЧНО КАК У КАМЕННОГО ТОПОРА (широкая грань
-// видна игроку, кромка по направлению удара);
-// в v0.2.9 было 90 — лезвие стояло «ребром» влево
-/* ✅ ХВАТ КИЯНКИ (был «хват булавы» — сама булава удалена из игры,
-но киянка держится тем же хватом placeLikeAxe): */
+var IRON_AXE_TARGET_LEN = 0.84;
+var IRON_AXE_YAW = 180;
+
 var GRIP_MACE = Object.assign({}, GRIP);
-/* ✅ v0.4.53 ФАКЕЛ (модель пользователя non-textured_burning_torch_4.glb
-→ assets/models/torch.glb): ДЕРЖИТСЯ КАК ТОПОР (одна правая рука,
-хват placeLikeAxe), но НИКАК НЕ ОРУЖИЕ: замахов нет, урона нет —
-только СВЕТ ночью (в мире его включает gameworld.js, здесь —
-маленький «уголёк»-PointLight, подсвечивающий кисть у пламени).
-Пламя модели СТАТИЧНОЕ (анимация «Burning» вырезана при оптимизации),
-поэтому огонь НЕ МЕРЦАЕТ и свет РОВНЫЙ.
-Настраивается вживую из консоли (F12):
-BrixFirstPerson.TORCH.len = 0.8;  BrixFirstPerson.TORCH.yaw = 0; */
+
 var TORCH_URL = 'assets/models/torch.glb';
-var GRIP_TORCH = Object.assign({}, GRIP);
-var TORCH_TARGET_LEN = 0.80;  // длина факела в руке, м (чуть длиннее топора)
-var TORCH_YAW = 0;            // доворот вокруг рукояти (голова факела симметрична)
-var TORCH = { len: TORCH_TARGET_LEN, yaw: TORCH_YAW };   // «вживая» настройка
-/* ✅ v0.13.0 КИЯНКА (mallet.glb): «вживая» настройка из консоли (F12):
-BrixFirstPerson.HAMMER.len = 0.55;  BrixFirstPerson.HAMMER.yaw = 0;
-(len/yaw применяются при СЛЕДУЮЩЕЙ загрузке рук — F5 после правки).
-ВАЖНО: объявлена в outer scope IIFE — FirstPersonPlayer.HAMMER = HAMMER
-в конце файла ссылается именно на неё (v0.13.0 fix: раньше var HAMMER
-был внутри конструктора рук, и присваивание в конце файла падало с
-ReferenceError, обрывая инициализацию всего модуля рук). */
+var GRIP_TORCH = Object.assign({}, GRIP, { tilt: 6 });
+var TORCH_TARGET_LEN = 0.80;
+var TORCH_YAW = 0;
+var TORCH = { len: TORCH_TARGET_LEN, yaw: TORCH_YAW };
+
 var HAMMER = { len: 0.55, yaw: 0 };
-/* ✅ v0.4.41 С4 (модель пользователя C4.glb → assets/models/c4.glb):
-взрывчатка ДЕРЖИТСЯ ПО-ДРУГОМУ, чем всё остальное: блок ПО ЦЕНТРУ
-экрана перед грудью, ОБЕ руки держат его ЗА БОКИ (кисти вертикальны,
-пальцы обхватывают боковые грани — как в Rust). Бросок ЛКМ — обычный
-быстрый бросок вперёд (клип c4Throw), блок улетает с физикой.
-Модель нормализуется к единичному боксу → размер задаёт C4.len.
-Настраивается вживую из консоли (F12):
-BrixFirstPerson.C4.len = 0.4;  BrixFirstPerson.C4.oy = -0.05;
-BrixFirstPerson.C4.yaw = 180;  // если блок вдруг спиной к игроку */
+
 var C4_URL = 'assets/models/c4.glb';
 var C4 = {
-len: 0.30,       // ширина блока в руках, м (мир)
-ox: 0, oy: 0.02, oz: 0,   // тонкий сдвиг блока между кистями (в метрах)
-pitch: -22,      // наклон блока: чуть наклонён ВНИЗ от игрока — видно
-// камуфляжную грань и таймер сверху
-yaw: 180,        // поворот вокруг вертикали (камуфляж/лента к игроку)
-roll: 0          // крен (град)
+  len: 0.30,
+  ox: 0, oy: 0.02, oz: 0,
+  pitch: -22,
+  yaw: 180,
+  roll: 0
 };
-// ЛЕВАЯ кисть относительно ПРАВОЙ (как у револьвера lr/lu/lf, но блок
-// ШИРОКИЙ — кисти по разным сторонам блока): lr в длинах кисти
-var C4 = window.BrixFirstPersonC4Fix || C4;   // хук для «вживой» правки
+var C4 = window.BrixFirstPersonC4Fix || C4;
 var C4G = {
-lr: -2.05,       // левая кисть от правой: вбок (− = влево) — через весь блок
-lu: 0.02,        //   чуть выше запястья правой
-lf: 0.06,        //   та же глубина
-lwrap: 0.85,     // пальцы сильно внутрь — обхватывают боковую грань
-lcurl: 0.85,     // сжатие пальцев
-lthumb: 0.40     // большой палец
+  lr: -2.05,
+  lu: 0.02,
+  lf: 0.06,
+  lwrap: 0.85,
+  lcurl: 0.85,
+  lthumb: 0.40
 };
-/* ✅ v0.4.49 ШПРИЦ (модель пользователя
-medical_syringe_healing_fps_animation.glb → assets/models/syringe.glb)
-— СВОЯ АНИМАЦИЯ НА НАШЕМ РИГЕ. Ретаргет (v0.4.46–0.4.48) УБРАН: он
-заставлял наши кости занимать мировые позиции костей ЧУЖОЙ модели —
-руки становились гигантскими и «обрезаными» кадром камеры рук, а сам
-шприц улетал с кисти (клип модели двигал его независимо от наших рук).
-Теперь syringe.glb ЗАПЕКАЕТСЯ в статичный предмет: скелетный меш
-(MatSyringe) переносится в два обычных меша — КОРПУС и ПОРШЕНЬ
-(кость BOTON_044 — красная кнопка), и держится в ПРАВОЙ кисти как
-топор/револьвер. Анимация — процедурный клип CL.syringe на наших
-костях: правая «дротиком» вдавливает иглу в подставленное
-предплечье левой. Числа сняты вживую (запечённая геометрия):
-ствол вдоль Z, игла на LOW-Z (−0.081), кнопка BOTON на HIGH-Z
-(+0.056), длина 0.142 м, сечение 2.6 см.
-Настраивается вживую (F12): BrixFirstPerson.SYR2.tip = 0.08;
-SYR2.roll = 20; SYR2.scale = 1.1; SYR2.press = 0.04 … */
+
+/* Бур: левая рука спереди как цевьё, правая сзади на рукояти, без растяжения рук */
+var DRILL_URL = 'assets/models/drill.glb';
+var DRILL_UNTILT_RAW = 0;
+var DRILL = {
+  len: 0.86,
+  ox: 0.16,
+  oy: -0.24,
+  oz: 0.54,
+  pitch: 6,
+  untilt: DRILL_UNTILT_RAW,
+  yaw: 4,
+  roll: 0,
+  push: 0.14,
+  shake: 0.85,
+  wrK: 0.35,
+  lift: 0.008,
+  palmTilt: 0.04,
+  rcurl: 0.90,
+  rthumb: 0.52,
+  lcurl: 0.90,
+  lthumb: 0.48
+};
+
+/* Шприц: две руки, правая держит шприц, левая подставляется и принимает укол */
 var SYRINGE_URL = 'assets/models/syringe.glb';
 var SYR2 = {
-scale: 1.0,      // размер шприца (модель = 0.142 м)
-gx: 0.52,        // где ладонь на стволе: доля длины ладони от запястья
-gn: 0.02,        // отступ ствола от ладони (м)
-tip: 0.08,       // кончик иглы от центра ладони, м (больше — дальше от руки)
-roll: 0,         // доворот шприца вокруг иглы (град)
-press: 0.035,    // ход поршня при уколе, м
-siteFrac: 0.9,   // точка укола на предплечье левой: 0 = запястье, 1 = локоть
-siteUp: 0.03,    // приподъём точки укола к стороне ладони-вверх, м
-hover: 0.07,     // зависание иглы над кожей до укола, м
-pen: 0.02        // насколько игла входит в руку, м
+  scale: 1.0,
+  gx: 0.48,
+  gn: 0.025,
+  tip: 0.08,
+  roll: 0,
+  press: 0.035,
+  siteFrac: 0.78,
+  siteUp: 0.015,
+  hover: 0.055,
+  pen: 0.016
 };
-var SYR_HEAL_T = 3.45;   // момент укола в клипе (gameworld сверяется);
-// ✅ v0.4.49: 0.60 × 5.73 с — конец продавливания поршня
-/* ✅ v0.4.50: момент «игла ВОШЛА в руку» — 0.44 × 5.73 ≈ 2.5 с клипа
-(0.40–0.46 — вход иглы в предплечье). На него вешается звук шприца
-(assets/sfx/syringe/inject.mp3 — «жидкость впрыснута», файл игрока) */
+var SYR_HEAL_T = 3.45;
 var SYR_NEEDLE_T = 2.5;
+
 var PLAYER_URL = 'assets/models/player_claude.glb';
-var AXE_URL = 'assets/models/stone_axe.glb';        // ✅ каменный топор — модель из v0.2.3
-var SPICK_URL = 'assets/models/stone_pickaxe.glb';  // каменная кирка
-var PICKAXE_URL = 'assets/models/pickaxe.glb';      // железная кирка (модель пользователя)
-var IRON_AXE_URL = 'assets/models/iron_axe.glb';    // ✅ v0.2.9 железный топор (simple_axe.glb)
-/* ✅ v0.4.6 РЕВОЛЬВЕР — ПЕРЕДЕЛАН.
-- ориентация модели определяется АВТОМАТИЧЕСКИ (fitGun): находит ствол и
-рукоять, ствол всегда смотрит ВПЕРЁД, рукоять — в правой ладони
-- правая рука держит рукоять сбоку, левая подхватывает её с ЛЕВОЙ стороны
-(раньше лежала сверху на правой)
-- револьвер крупнее, а кисти сдвинуты назад/вниз — ствол не закрыт руками
-Всё настраивается «вживую» из консоли браузера (F12), например:
-BrixFirstPerson.REV.len = 0.34;  BrixFirstPerson.REV.pitch = -6;
-BrixFirstPerson.REV.yaw = 180;   // если ствол вдруг смотрит назад
-(значения применяются сразу, без перезагрузки) */
+var AXE_URL = 'assets/models/stone_axe.glb';
+var SPICK_URL = 'assets/models/stone_pickaxe.glb';
+var PICKAXE_URL = 'assets/models/pickaxe.glb';
+var IRON_AXE_URL = 'assets/models/iron_axe.glb';
+
 var REVOLVER_URL = 'assets/models/revolver.glb';
 var REV = {
-/* ✅ v0.5.22 (просьба игрока): револьвер КРУПНЕЕ и чуть дальше от
-хотбара (правее/выше). Вернуть как было: len 0.30 */
-len: 0.36,       // длина револьвера в руках, м (было 0.30)
-palm: 0.62,      // где в ладони рукоять: доля длины кисти от запястья
-palmN: 0.03,     // сдвиг рукояти от ладони (глубина хвата)
-ox: 0, oy: 0, oz: 0,   // тонкий сдвиг модели (в долях длины револьвера)
-pitch: -3,       // ствол вверх(+)/вниз(−), град (в прицеливании → 0)
-yaw: 0,          // ствол влево(+)/вправо(−), град
-roll: 0,         // крен вокруг ствола, град
-flip: false,     // true — если авто-поиск перепутал ствол и рукоять
-upDown: false,   // true — если револьвер вверх ногами
-left: true,      // левая рука держит рукоять
-lr: -0.65,       // левая кисть относительно правой: вбок (− = влево), в длинах кисти
-lu: -0.05,       //   вверх(+)/вниз(−)
-lf: 0.10,        //   вперёд(+)/назад(−)
-lwrap: 0.30,     // наклон пальцев левой руки внутрь (охват рукояти)
-lcurl: 0.80,     // сжатие пальцев левой руки
-lthumb: 0.25     // большой палец левой руки
+  len: 0.36,
+  palm: 0.62,
+  palmN: 0.03,
+  ox: 0, oy: 0, oz: 0,
+  pitch: -3,
+  yaw: 0,
+  roll: 0,
+  flip: false,
+  upDown: false,
+  left: true,
+  lr: -0.65,
+  lu: -0.05,
+  lf: 0.10,
+  lwrap: 0.30,
+  lcurl: 0.80,
+  lthumb: 0.25
 };
-// базовая позиция правой руки (в долях длины руки от плеча):
-// rx — вбок (+ вправо), ry — вверх/вниз, rz — вперёд
-/* ✅ v0.5.22: рука чуть правее и выше — оружие уходит от хотбара */
 var RV = { rx: 0.15, ry: 0.05, rz: 0.62 };
-/* ✅ v0.4.19 ДРОБОВИК — та же система, что у револьвера: fitGun сам
-находит ствол и рукоять (ствол → вперёд, рукоять → в ладонь),
-размер задаёт SGN.len. Модель из репозитория oxide5554-create/-glm
-(shotgun.fbx → shotgun.glb с текстурами).
-Настраивается вживую из консоли (F12), например:
-BrixFirstPerson.SGN.len = 0.56;  BrixFirstPerson.SGN.pitch = -5;
-BrixFirstPerson.SGN.flip = true;  // если ствол вдруг смотрит назад */
+
 var SHOTGUN_URL = 'assets/models/shotgun.glb';
 var SGN = {
-/* ✅ v0.5.22: дробовик КРУПНЕЕ (просьба игрока) */
-len: 0.70,       // длина дробовика в руках, м (было 0.62)
-palm: 0.62,      // где в ладони рукоять: доля длины кисти от запястья
-palmN: 0.03,     // сдвиг рукояти от ладони (глубина хвата)
-ox: 0, oy: 0, oz: 0,   // тонкий сдвиг модели (в долях длины дробовика)
-pitch: -3,       // ствол вверх(+)/вниз(−), град (в прицеливании → 0)
-yaw: 0,          // ствол влево(+)/вправо(−), град
-roll: 0,         // крен вокруг ствола, град
-flip: false,     // true — если авто-поиск перепутал ствол и рукоять
-upDown: false,   // true — если дробовик вверх ногами
-// ✅ v0.4.20: левая рука У ДРОБОВИКА УБРАНА (просьба игрока) — дробовик
-// держит ТОЛЬКО правая рука, левая схлопывается и не рисуется.
-// Хочешь вернуть поддержку цевья — поставь true из консоли:
-//   BrixFirstPerson.SGN.left = true;
-left: false,     // левая рука на цевье (ВЫКЛ — только правая держит)
-lr: -0.12,       // левая кисть относительно правой: вбок (− = влево), в длинах кисти
-lu: 0.5,         //   вверх(+)/вниз(−) — на уровне цевья (ствол чуть выше рукояти)
-lf: 2.0,         //   вперёд(+)/назад(−) — на цевье, ~0.25 м от рукояти
-lwrap: 0.55,     // наклон пальцев левой руки внутрь (охват цевья)
-lcurl: 0.85,     // сжатие пальцев левой руки
-lthumb: 0.30     // большой палец левой руки
+  len: 0.70,
+  palm: 0.62,
+  palmN: 0.03,
+  ox: 0, oy: 0, oz: 0,
+  pitch: -3,
+  yaw: 0,
+  roll: 0,
+  flip: false,
+  upDown: false,
+  left: false,
+  lr: -0.12,
+  lu: 0.5,
+  lf: 2.0,
+  lwrap: 0.55,
+  lcurl: 0.85,
+  lthumb: 0.30
 };
-/* ✅ v0.4.21 КАЛАШ (АК) — порт 1-в-1 из референс-репозитория
-oxide5554-create/-glm (scr/3d/firstPersonPlayer.js, модель scr/3d/ak47.glb).
-Хват «как в репозитории»: правая рука на пистолетной рукояти (GRIP_AK),
-левая ПРИВЯЗАНА К САМОЙ МОДЕЛИ цевья (GRIP_AK_LEFT + rifleLeftTarget —
-не уезжает при беге/отдаче), ПКМ — прицел по линии целик→мушка (ADS_AK),
-при беге автомат прижимается К ГРУДИ по диагонали (F_RUN_AK — приклад
-у правого плеча, дуло вверх-влево), отдача — пружиной с зигзагом.
-Настраивается вживую из консоли (F12): BrixFirstPerson.AK.sS = 0.9 … */
+
 var RIFLE_URL = 'assets/models/ak47.glb';
-// хват ПРАВОЙ руки (числа из репозитория)
 var GRIP_AK = {
-sS: 0.840,     // размер АК в руке
-sX: 0.890,     // вдоль пальцев правой
-sP: 0.054,     // от ладони
-sR: 0.0        // поворот по Y в кисти (град)
+  sS: 0.840,
+  sX: 0.890,
+  sP: 0.054,
+  sR: 0.0
 };
-// ✅ ЛЕВАЯ РУКА НА ЦЕВЬЕ (C-grip): ладонь снизу, большой палец слева вдоль
-// цевья, четыре пальца обхватывают справа. Координаты — в единицах ak47.glb
 var GRIP_AK_LEFT = {
-yPref: -1.85,    // где держим цевьё (ближе к дулу)
-yRear: -1.30,    // самая задняя точка (перед магазином), если рука не достаёт
-zCenter: 0.40,   // высота оси цевья
-fingerAng: 50,   // угол пальцев от ствола вправо: 0 = вдоль ствола, 90 = поперёк
-palmTilt: 0.30,  // наклон ладони вправо (к цевью)
-palmThick: 0.20, // зазор ладонь↔цевьё (доли длины ладони)
-palmFrac: 0.50,  // центр ладони от запястья (доля длины ладони)
-curl: 0.55,      // сжатие пальцев
-thumb: 0.25,     // большой палец
-twistShare: 0.5  // часть скручивания уходит предплечью (запястье не выкручивается)
+  yPref: -1.85,
+  yRear: -1.30,
+  zCenter: 0.40,
+  fingerAng: 50,
+  palmTilt: 0.30,
+  palmThick: 0.20,
+  palmFrac: 0.50,
+  curl: 0.55,
+  thumb: 0.25,
+  twistShare: 0.5
 };
-// ✅ ПРИЦЕЛ (ПКМ): линия целик → мушка ставится на ось камеры
-// ✅ v0.10.0 НАСТРОЙКА ПРИЦЕЛА (просьба игрока): раньше ЯКОРЬЮ был
-// целик — корпус оружия ЗАКРЫВАЛ обзор, а прицельная точка уходила от
-// центра экрана. Теперь:
-//   · anchor = МУШКА (front, чуть НИЖЕ оси ствола z 1.12→1.04) — мушка
-//     ложится РОВНО ПОД белую точку прицела в центре экрана;
-//   · dist 0.85 → 0.98 — оружие сдвинуто НАЗАД, корпус не перекрывает
-//     камеру и поле зрения (проверенный рецепт томпсона v0.4.56);
-//   · adsScale 1.06 — в прицеле АК на 6% крупнее, не «мельчит».
-// Настраивается вживую: BrixFirstPerson.AK.ads.dist = … */
 var ADS_AK = {
-rear:  { y: -1.80, z: 1.10 },  // целик (координаты модели ak47.glb)
-front: { y: -4.40, z: 1.12 },  // мушка
-anchor: { y: -4.40, z: 1.04 }, // ✅ v0.10.0: на оси камеры = МУШКА (чуть ниже точки)
-dist:  0.98,     // ✅ v0.10.0: было 0.85 — оружие дальше от камеры
-adsScale: 1.06,  // ✅ v0.10.0: чуть крупнее в прицеле
-fov:   55,       // FOV камеры рук при прицеливании
-speed: 11        // скорость входа/выхода из прицела
+  rear:   { y: -1.80, z: 1.10 },
+  front:  { y: -4.40, z: 1.12 },
+  anchor: { y: -4.40, z: 1.04 },
+  dist:   0.98,
+  adsScale: 1.0,
+  fov:    58,
+  speed:  12
 };
-var AK_HALFH = 0.40;       // полувысота цевья (ед. модели)
-var AK_HALFW = 0.19;       // полуширина цевья
-var AK_RELOAD_DUR = 3.4;   // перезарядка калаша = длительность звука (wav 3.33 c)
-/* ✅ v0.4.35 ТОМПСОН (пистолет-пулемёт, модель пользователя
-thompson_submachine_gun-_luis_novoa.glb) — ДЕРЖИТСЯ КАК КАЛАШ:
-тот же механизм хвата/прицела/отдачи, только своя модель и
-свои константы (они считаны по геометрии модели: ствол вдоль
-+X, дуло на x≈+223, приклад x≈−222, рукоять ≈ (−60, 74, 107.5),
-целик (−88, 157), мушка (215, 156), цевьё x 82..144).
-Модель нормализуется в прото-пространство КАЛАША: ствол вдоль
-+Z, рукоять в (0,0,0), вверх +Y — поэтому вся машина поз
-(placeRifle / rifleLeftTarget / ADS) работает без изменений */
+var AK_HALFH = 0.40;
+var AK_HALFW = 0.19;
+var AK_RELOAD_DUR = 2.6;
+
 var TP_URL = 'assets/models/thompson.glb';
-var TP_LEN = 0.78;         // длина в руке (м) — томпсон чуть короче калаша
-/* ✅ v0.4.55 ТОЧКА РУКОЯТИ — по ПРОФИЛЮ ВЕРШИН (scripts/inspect_glb.js,
-бины x=5, срез y<115): МАССИВ рукояти = x −125..−85 (плотно, 24-50
-верш./бин), наклон назад-вниз (задний край y 81.5, передний ~92),
-z 97.9..114.5 (центр 106.2). Зона x −85..−60 — РЕДКАЯ (8-26 верш.):
-это спусковая скоба, НЕ рукоять. Раньше (−72, 92): ладонь стояла у
-ПЕРЕДНЕГО края/скобы — «упиралась, не обхватывала». Теперь точка —
-середина тела рукояти (−100, 92, 106.2): ладонь ложится на рукоять,
-пальцы сжимают её вокруг. Прото-пространство (после Ry(−90°)):
-x' = −z_raw + 106.2, y' = y_raw − 92, z' = x_raw + 100 */
+var TP_LEN = 0.78;
 var TP_GRIP_PT = { x: -100, y: 92, z: 106.2 };
-// хват ПРАВОЙ руки — как у калаша (модель приведена к той же конвенции)
-// ✅ v0.4.55: sS 0.82 (было 0.88) — томпсон чуть компактнее, левая рука
-// достаёт до стойки, оружие не «улетает» вправо
 var GRIP_TP = {
-sS: 0.82,     // размер в руке
-sX: 0.89,     // вдоль пальцев правой
-sP: 0.054,    // от ладони
-sR: 0.0       // поворот по Y в кисти (град)
+  sS: 0.82,
+  sX: 0.89,
+  sP: 0.054,
+  sR: 0.0
 };
-/* ✅ v0.4.55 ЛЕВАЯ РУКА — ХВАТ ПЕРЕДНЕЙ РУКОЯТКИ СНИЗУ (C-grip, как у АК):
-ладонь ПОД стойкой (нормаль вверх, palmTilt 0.35 — почти как у АК 0.30),
-пальцы обхватывают стойку с дальней стороны, большой палец сбоку/сверху.
-По вершинам (scripts/profile_glb.js): стойка raw x 40.6..55.5,
-z 98.7..114, y 26.6..~118. Прото-пространство при хвате (−100, 92, 106.2):
-x' = −z_raw + 106.2 (ось стойки ≈ 0), y' = y_raw − 92,
-z' = x_raw + 100 → стойка = прото-z 140.6..155.5.
-Ось хвата — ВЕРХ стойки, под стволом (raw y ≈ 95 → zCenter +3):
-предплечье короткое, идёт к оружию, ладонь лежит на теле стойки.
-Раньше (v0.4.39) ладонь стояла СБОКУ стойки (palmTilt 6 ≈ 80°),
-пальцы под 60° — «далеко впереди и под неестественным углом» */
 var GRIP_TP_LEFT = {
-yPref: -146,    // верх стойки у ствола (raw x 46 → прото-z 146)
-/* ✅ v0.4.56: окно расширенно назад до прото-z 118 (сырой x 18, над
-барабанным магазином). В ADS оружие у глаз — стойка высоко, левой
-руке (reach 0.55) она недосягаема: поиск идёт от yPref К yRear и
-останавливается на ПЕРВОЙ достижимой точке — в idle это стойка
-(короткий shortfall 0.03), в ADS ладонь съезжает назад и ложится
-НА оружие (у стойки/магазина), а не висит под ним в воздухе */
-yRear: -118,
-zCenter: 6,     // ось стойки у ствола (raw y 98 − рукоять 92)
-/* ✅ v0.4.56 СВОИ цели левой руки в ADS (ads-подобъект, blends по _ads
-в rifleLeftTarget). В прицеле оружие у глаз (мушка на 0.98 м): ось
-стойки оказывается на 0.77 м от левого плеча при reach 0.55 —
-физически недосягаема. Ладонь съезжает назад-вниз и держит оружие
-ПОД РЕСИВЕРОМ у барабана (прото-z 25..50, на ~2.6 см ниже оси
-хвата): замер даёт ровно достижимую цель — shortfall 0, рука НА
-оружии, а не висит под ним */
-ads: {
-yPref: -50,
-yRear: -25,
-zCenter: -26
-},
-fingerAng: 55,  // пальцы обхватывают стойку вокруг
-palmTilt: 0.35, // ладонь ПОД стойкой (нормаль вверх, как C-grip АК)
-palmThick: 0.12,
-palmFrac: 0.50,
-curl: 0.80,     // пальцы сомкнуты вокруг стойки
-thumb: 0.40,    // большой палец сбоку/сверху
-twistShare: 0.5
+  yPref: -146,
+  yRear: -118,
+  zCenter: 6,
+  ads: {
+    yPref: -146,
+    yRear: -118,
+    zCenter: 6
+  },
+  fingerAng: 55,
+  palmTilt: 0.35,
+  palmThick: 0.12,
+  palmFrac: 0.50,
+  curl: 0.80,
+  thumb: 0.40,
+  twistShare: 0.5
 };
-// ✅ ПРИЦЕЛ (ПКМ): целик/мушка в единицах модели (как ADS_AK:
-// {y: −дистанция вдоль ствола, z: высота} → ptAk → прото-пространство).
-// ✅ v0.4.55: пересчитано под хват на теле рукояти (−100, 92, 106.2):
-// целик raw (−88, 157) → прото (y 65, z +12) → {y: −12, z: 65};
-// мушка raw (215, 156) → прото (y 64, z 315) → {y: −315, z: 64}
-/* ✅ v0.4.56 ADS-ГЕОМЕТРИЯ ТОМПСОНА (замеры в игре, см. отчёт):
-ЯКОРЬ = МУШКА (anchor = front), а не целик. У M1928 целик стоит в
-12 ед. (~2 см) ПЕРЕД ладонью — при привязке целика к оси камеры
-запястью нужно ~0.65 м при reach 0.55: замер сломанного ADS —
-правая кисть растянута в 0.55/0.55 (предел), левая shortfall 0.34,
-оружие висит в 1.23 м от камеры. Якорь на мушке (315 ед. ≈ 0.48 м
-ПЕРЕД ладонью) оставляет запястье у корпуса: ладонь в прото-z ≈
-dist − 0.48 → при dist 0.62 запястье в ~0.44 м от плеча — рука НА
-рукояти. Мушка при этом ложится ровно на ось камеры (проекция
-641,291 против центра 640,288 — до правки), целик — на той же
-линии ближе к глазу. dist 0.98: хват (прото-ноль) на 0.29 м ПЕРЕД
-камерой — кисть и ресивер в кадре (при dist 0.62 хват оказывался на
-z −0.07, ЗА камерой — «рука исчезла»); целик в 0.32 м от глаза,
-мушка в 0.98 — геометрия настоящего прицеливания. Запястье при
-этом в 0.43 м от плеча (reach 0.55) — рука не растянута.
-adsScale 1.06 — в прицеле томпсон на 6% крупнее (солиднее и не
-«мельчит»), множитель нарастает плавно по _ads; у АК adsScale нет */
 var ADS_TP = {
-rear:  { y: -12, z: 65 },    // целик (на ствольной коробке, за рукоятью)
-front: { y: -315, z: 64 },   // мушка (у дульного среза)
-anchor: { y: -315, z: 64 },  // ✅ v0.4.56 точка на оси камеры в ADS = мушка
-dist:  0.98,                 // глаз → мушка (м)
-adsScale: 1.06,              // масштаб оружия в прицеле (× к idle)
-fov:   55,
-speed: 11
+  rear:   { y: -12,  z: 65 },
+  front:  { y: -315, z: 64 },
+  anchor: { y: -315, z: 64 },
+  dist:   0.98,
+  adsScale: 1.0,
+  fov:    58,
+  speed:  12
 };
-/* ✅ v0.4.39 сечение ВЕРТИКАЛЬНОЙ рукоятки (для halfExt в цели левой
-руки): raw x 40.6..55.5 и z 98.7..114 → полуширины 7.5 и 7.7 ед. */
-var TP_HALFH = 7.5;        // полразмера стойки вдоль ствола (ед. модели)
-var TP_HALFW = 7.7;        // полразмера стойки поперёк (ед. модели)
-var TP_RELOAD_DUR = 3.7;   // перезарядка томпсона = длительность звука (wav 3.73 c)
-/* ✅ УДАЛЕНО ИЗ ИГРЫ: РЕВОЛЬВЕР-КАРАБИН 3× (rev3x — RVX-конфиг хвата,
-_attachRev3x/placeRev3x) и БУЛАВА (mace — MACE_URL, _attachMace/placeMace,
-клип maceAtk). Модели/анимации в руках вырезаны */
-/* ✅ v0.4.35 РЕЕСТР «ружейных» конфигов: калаш (ak) и томпсон (tp)
-живут в ОДНОЙ машине поз — firstperson выбирает конфиг по kind */
+var TP_HALFH = 7.5;
+var TP_HALFW = 7.7;
+var TP_RELOAD_DUR = 2.8;
+
 var RIFLE_CFGS = {
-ak: { grip: GRIP_AK, left: GRIP_AK_LEFT, ads: ADS_AK,
-halfH: AK_HALFH, halfW: AK_HALFW, reloadDur: AK_RELOAD_DUR, len: 0.85 },
-tp: { grip: GRIP_TP, left: GRIP_TP_LEFT, ads: ADS_TP,
-halfH: TP_HALFH, halfW: TP_HALFW, reloadDur: TP_RELOAD_DUR, len: TP_LEN }
+  ak: {
+    grip: GRIP_AK, left: GRIP_AK_LEFT, ads: ADS_AK,
+    halfH: AK_HALFH, halfW: AK_HALFW, reloadDur: AK_RELOAD_DUR, len: 0.85
+  },
+  tp: {
+    grip: GRIP_TP, left: GRIP_TP_LEFT, ads: ADS_TP,
+    halfH: TP_HALFH, halfW: TP_HALFW, reloadDur: TP_RELOAD_DUR, len: TP_LEN
+  }
 };
-/* ✅ v0.14.0 ПАРАЛЛАКС-SWAY КЛАША: автомат висит на правой кисти —
-точка вращения (рукоять) СЗАДИ, поэтому добавочный поворот от скорости
-поворота камеры смещает ДУЛО сильнее, чем приклад: при движении экрана
-вправо-влево передняя часть оружия «отстаёт»/догоняет заметнее зада.
-yaw — коэффициент от скорости поворота (град на рад/с), maxV — предел
-скорости (рад/с), maxYaw/maxPitch — предел смещения (град), smooth —
-скорость сглаживания (1/с), drop — добавочный сдвиг вниз при рывке (м) */
+
 var AK_SWAY = {
-yaw: 2.6, pitch: 1.6, drop: 0.020,
-maxV: 7, maxYaw: 7, maxPitch: 5, smooth: 9
+  yaw: 2.8, pitch: 1.8, drop: 0.022,
+  maxV: 7.5, maxYaw: 7.5, maxPitch: 5.5, smooth: 10
 };
-/* ✅ v0.14.0 ДОСТАВАНИЕ/УБИРАНИЕ КАЛАША (звуки ak_deploy.ogg /
-ak_holster.ogg пользователя): доставание — оружие поднимается снизу-
-справа (drop — стартовая просадка вниз в метрах, pitch/yaw/roll —
-стартовый наклон в градусах), убирание — уходит вниз со скрутом */
-var AK_DEP = { dur: 0.55, drop: 0.42, pitch: 52, yaw: 16, roll: 12 };
-var AK_HOLD = { dur: 0.42, drop: 0.34, roll: -1.1 };
-// ✅ зигзаг-отдача по паттерну (как в репозитории): [вбок, вверх]
+var AK_DEP = { dur: 0.52, drop: 0.38, pitch: 44, yaw: 14, roll: 8 };
+var AK_HOLD = { dur: 0.48, drop: 0.38, pitch: 44, yaw: 14, roll: 8 };
 var AK_RECOIL_PATTERN = [
-[0.0, 1.0], [0.8, 0.7], [0.3, 1.0], [-0.9, 0.6],
-[-0.4, 1.0], [1.0, 0.5], [0.5, 0.9], [-0.7, 0.8]
+  [0.0, 1.0], [0.8, 0.7], [0.3, 1.0], [-0.9, 0.6],
+  [-0.4, 1.0], [1.0, 0.5], [0.5, 0.9], [-0.7, 0.8]
 ];
-// ✅ Поза idle с АК — по референсу PUBG: правая на пистолетной рукояти
-// (низко, справа, у спуска), левая на цевье (привязана к модели сама)
+
 var FIDLE_AK = {
-hy: 0, sx: 0, sy: 0, hx: 0,
-ltx: 0, ltk: 0, rtx: 0, rtk: 0,
-rx: 0.230, ry: 0.290, rz: 0.500,   // правая кисть — на рукояти
-rphi: 0.0, ryaw: 5, roll: 90,
-curl: 0.500, thumb: 0.280,         // правая сжимает рукоять
-lx: 0.450, ly: 0.300, lz: 0.950,   // (не используется — левая от модели)
-lcurl: 0.450,
-// доп. поля «ручного» хвата (как AK_EXTRA в репозитории):
-gw: 0, gyaw: 0, gpitch: 0, groll: 0,  // явная ориентация ствола (в idle выкл)
-ppitch: 0, pyaw: 0, proll: 0,         // добавочные повороты (отдача/дрожь)
-ox: 0, oy: 0, oz: 0,                  // смещения автомата в камере (м)
-ljx: 0, ljy: 0, ljz: 0,               // дрожь левой кисти
-ads: 0                                 // прицеливание 0..1
+  hy: 0, sx: 0, sy: 0, hx: 0,
+  ltx: 0, ltk: 0, rtx: 0, rtk: 0,
+  rx: 0.230, ry: 0.290, rz: 0.500,
+  rphi: 0.0, ryaw: 5, roll: 90,
+  curl: 0.500, thumb: 0.280,
+  lx: 0.450, ly: 0.300, lz: 0.950,
+  lcurl: 0.450,
+  gw: 0, gyaw: 0, gpitch: 0, groll: 0,
+  ppitch: 0, pyaw: 0, proll: 0,
+  ox: 0, oy: 0, oz: 0,
+  ljx: 0, ljy: 0, ljz: 0,
+  ads: 0
 };
-// ✅ БЕГ с АК: автомат ПРИЖАТ К ГРУДИ по диагонали — приклад у правого
-// плеча, дуло вверх и влево (то самое «сжимается к груди при беге» из
-// репозитория, F_RUN_AK). Левая рука держит цевьё сама
+
 var F_RUN_AK = Object.assign({}, FIDLE_AK, {
-rx: -0.12, ry: -0.04, rz: 0.38,
-gw: 1, gyaw: -22, gpitch: 38, groll: 0,
-curl: 0.85, thumb: 0.60,
-sx: 3, sy: -4
+  rx: -0.12, ry: -0.04, rz: 0.38,
+  gw: 1, gyaw: -22, gpitch: 38, groll: 0,
+  curl: 0.85, thumb: 0.60,
+  sx: 3, sy: -4
 });
-/* ✅ v0.4.55 ПОЗА ТОМПСОНА в покое — по требованиям к хвату M1928
-(значения подобраны вживую в браузере, shortfall левой руки = ~0.03):
-• gw=1 + gyaw/gpitch/groll=0 — ЯВНАЯ ориентация ствола: ось ствола
-ровно по оси камеры (pitch = 0°, параллельно горизонту), а не
-«куда легла ладонь» (у АК в idle gw=0 — там ствол смотрит туда,
-куда положила рамка кисти; у томпсона это давало наклон вверх);
-• rx 0.10, ry 0.29, rz 0.37 — оружие БЛИЖЕ К ЦЕНТРУ экрана и не
-перекрывает обзор (было rx 0.23, ry 0.29, rz 0.50 — справа и
-далеко впереди, из-за чего левая рука не доставала на 20 см);
-• sy −16 — торс развёрнут к оружию (левое плечо вперёд): без этого
-стойка передней рукоятки вне длины левой руки (shortfall 0.20);
-• curl 0.82 (было 0.50) — ладонь СЖАТА на пистолетной рукояти
-(пальцы плотно обхватывают), thumb 0.30 — большой палец вдоль
-ствольной коробки;
-• idx 0.35 — указательный палец РАСЛАБЛЕН (лежит на спусковом
-крючке), остальные сжаты */
+
 var FIDLE_TP = Object.assign({}, FIDLE_AK, {
-rx: 0.10, ry: 0.29, rz: 0.37,
-sy: -16,
-rphi: 0, ryaw: 0,
-curl: 0.82, thumb: 0.30,
-idx: 0.35,
-gw: 1, gyaw: 0, gpitch: 0, groll: 0
+  rx: 0.10, ry: 0.29, rz: 0.37,
+  sy: -16,
+  rphi: 0, ryaw: 0,
+  curl: 0.82, thumb: 0.30,
+  idx: 0.35,
+  gw: 1, gyaw: 0, gpitch: 0, groll: 0
 });
-// ✅ БЕГ с томпсоном — как у АК: прижат к груди, ствол вверх-влево
-// (rx/ry/rz НЕ переопределяем — F_RUN_AK сам прижимает оружие к груди)
+
 var F_RUN_TP = Object.assign({}, F_RUN_AK, {
-idx: 0.35
+  idx: 0.35
 });
-// Камера рук (должна совпадать с renderOverlay) — ЗНАЧЕНИЯ ИЗ РЕПОЗИТОРА:
-// позиция (0, 1.7, 0), прицел (0, 1.0, 5).
-var HANDS_CAM_POS = null;    // создаются после THREE
+
+var HANDS_CAM_POS = null;
 var HANDS_CAM_TARGET = null;
 var CAM_TARGET_Y = 1.0;
-// ✅ Авто-подгонка ИНСТРУМЕНТА под хват (порт fitPickaxeLikeAxe из репозитория).
-// Модель может иметь любой pivot/ориентацию: находим длинную ось
-// (рукоять), конец с головой (там шире), ось головы — и приводим к виду
-// топора: рукоять вдоль +Y, голова вверху, НИЖНИЙ КОНЕЦ РУКОЯТИ в (0,0,0).
+
 function fitToolLikeAxe(proto, targetLen) {
-proto.updateMatrixWorld(true);
-var inv = proto.matrixWorld.clone().invert();
-var P = [], v = new THREE.Vector3();
-proto.traverse(function (o) {
-if (!(o.isMesh && o.geometry && o.geometry.attributes.position)) return;
-var a = o.geometry.attributes.position;
-var m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
-for (var i = 0; i < a.count; i++) {
-v.fromBufferAttribute(a, i).applyMatrix4(m);
-P.push(v.x, v.y, v.z);
+  proto.updateMatrixWorld(true);
+  var inv = proto.matrixWorld.clone().invert();
+  var P = [], v = new THREE.Vector3();
+  proto.traverse(function (o) {
+    if (!(o.isMesh && o.geometry && o.geometry.attributes.position)) return;
+    var a = o.geometry.attributes.position;
+    var m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+    for (var i = 0; i < a.count; i++) {
+      v.fromBufferAttribute(a, i).applyMatrix4(m);
+      P.push(v.x, v.y, v.z);
+    }
+  });
+  var n = P.length / 3;
+  if (n < 4) return;
+  var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (var i2 = 0; i2 < n; i2++) {
+    for (var k = 0; k < 3; k++) {
+      var c = P[i2 * 3 + k];
+      if (c < mn[k]) mn[k] = c;
+      if (c > mx[k]) mx[k] = c;
+    }
+  }
+  var size = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
+  var L = size.indexOf(Math.max(size[0], size[1], size[2]));
+  if (size[L] < 1e-6) return;
+  var o1 = (L + 1) % 3, o2 = (L + 2) % 3;
+  var span = function (lo, hi) {
+    var a = [Infinity, Infinity], b = [-Infinity, -Infinity];
+    for (var j = 0; j < n; j++) {
+      var f = (P[j * 3 + L] - mn[L]) / size[L];
+      if (f < lo || f > hi) continue;
+      var x1 = P[j * 3 + o1], x2 = P[j * 3 + o2];
+      if (x1 < a[0]) a[0] = x1;
+      if (x1 > b[0]) b[0] = x1;
+      if (x2 < a[1]) a[1] = x2;
+      if (x2 > b[1]) b[1] = x2;
+    }
+    return [b[0] - a[0], b[1] - a[1]];
+  };
+  var lowS = span(0, 0.25), highS = span(0.75, 1);
+  var headHigh = Math.max(highS[0], highS[1]) >= Math.max(lowS[0], lowS[1]);
+  var headS = headHigh ? highS : lowS;
+  var latAxis = headS[0] >= headS[1] ? o1 : o2;
+  var ex = new THREE.Vector3().setComponent(latAxis, 1);
+  var ey = new THREE.Vector3().setComponent(L, headHigh ? 1 : -1);
+  var ez = new THREE.Vector3().crossVectors(ex, ey);
+  proto.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ex, ey, ez).transpose());
+  var sc = targetLen / size[L];
+  proto.scale.setScalar(sc);
+  var endV = headHigh ? mn[L] : mx[L];
+  var end = new THREE.Vector3(), cnt = 0, s1 = 0, s2 = 0;
+  for (var j2 = 0; j2 < n; j2++) {
+    var f2 = (P[j2 * 3 + L] - mn[L]) / size[L];
+    if ((headHigh && f2 <= 0.08) || (!headHigh && f2 >= 0.92)) {
+      s1 += P[j2 * 3 + o1]; s2 += P[j2 * 3 + o2]; cnt++;
+    }
+  }
+  end.setComponent(L, endV);
+  end.setComponent(o1, cnt ? s1 / cnt : 0);
+  end.setComponent(o2, cnt ? s2 / cnt : 0);
+  proto.position.copy(end.multiplyScalar(sc).applyQuaternion(proto.quaternion).negate());
+  proto.updateMatrixWorld(true);
 }
-});
-var n = P.length / 3;
-if (n < 4) return;
-var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
-for (var i2 = 0; i2 < n; i2++) {
-for (var k = 0; k < 3; k++) {
-var c = P[i2 * 3 + k];
-if (c < mn[k]) mn[k] = c;
-if (c > mx[k]) mx[k] = c;
-}
-}
-var size = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
-var L = size.indexOf(Math.max(size[0], size[1], size[2]));   // длинная ось = рукоять
-if (size[L] < 1e-6) return;
-var o1 = (L + 1) % 3, o2 = (L + 2) % 3;
-// боковой размах у двух концов рукояти (первые/последние 25%)
-var span = function (lo, hi) {
-var a = [Infinity, Infinity], b = [-Infinity, -Infinity];
-for (var j = 0; j < n; j++) {
-var f = (P[j * 3 + L] - mn[L]) / size[L];
-if (f < lo || f > hi) continue;
-var x1 = P[j * 3 + o1], x2 = P[j * 3 + o2];
-if (x1 < a[0]) a[0] = x1;
-if (x1 > b[0]) b[0] = x1;
-if (x2 < a[1]) a[1] = x2;
-if (x2 > b[1]) b[1] = x2;
-}
-return [b[0] - a[0], b[1] - a[1]];
-};
-var lowS = span(0, 0.25), highS = span(0.75, 1);
-var headHigh = Math.max(highS[0], highS[1]) >= Math.max(lowS[0], lowS[1]);
-var headS = headHigh ? highS : lowS;
-var latAxis = headS[0] >= headS[1] ? o1 : o2;                // ось головы (самая широкая)
-var ex = new THREE.Vector3().setComponent(latAxis, 1);
-var ey = new THREE.Vector3().setComponent(L, headHigh ? 1 : -1);
-var ez = new THREE.Vector3().crossVectors(ex, ey);
-proto.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ex, ey, ez).transpose());
-var sc = targetLen / size[L];
-proto.scale.setScalar(sc);
-// нижний конец рукояти (центр сечения) → в начало координат
-var endV = headHigh ? mn[L] : mx[L];
-var end = new THREE.Vector3(), cnt = 0, s1 = 0, s2 = 0;
-for (var j2 = 0; j2 < n; j2++) {
-var f2 = (P[j2 * 3 + L] - mn[L]) / size[L];
-if ((headHigh && f2 <= 0.08) || (!headHigh && f2 >= 0.92)) {
-s1 += P[j2 * 3 + o1]; s2 += P[j2 * 3 + o2]; cnt++;
-}
-}
-end.setComponent(L, endV);
-end.setComponent(o1, cnt ? s1 / cnt : 0);
-end.setComponent(o2, cnt ? s2 / cnt : 0);
-proto.position.copy(end.multiplyScalar(sc).applyQuaternion(proto.quaternion).negate());
-proto.updateMatrixWorld(true);
-console.log('[BrixFirstPerson] инструмент: длинная ось=' + 'xyz'[L] +
-', голова на ' + (headHigh ? '+' : '-') + ', ось головы=' + 'xyz'[latAxis]);
-}
-// ✅ v0.4.6 АВТО-ПОДГОНКА РЕВОЛЬВЕРА (как fitToolLikeAxe, но для пистолета).
-// Ищет длинную ось (ствол), конец с высокой рукоятью, определяет «вверх»,
-// затем поворачивает модель так: СТВОЛ → +X (вперёд), ВЕРХ → +Y,
-// масштаб — длина по стволу = 1, центр рукояти (нижняя часть) → (0,0,0)
+
 function collectPoints(proto) {
-proto.updateMatrixWorld(true);
-var inv = proto.matrixWorld.clone().invert();
-var P = [], v = new THREE.Vector3();
-proto.traverse(function (o) {
-if (!(o.isMesh && o.geometry && o.geometry.attributes.position)) return;
-var a = o.geometry.attributes.position;
-var m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
-for (var i = 0; i < a.count; i++) {
-v.fromBufferAttribute(a, i).applyMatrix4(m);
-P.push(v.x, v.y, v.z);
+  proto.updateMatrixWorld(true);
+  var inv = proto.matrixWorld.clone().invert();
+  var P = [], v = new THREE.Vector3();
+  proto.traverse(function (o) {
+    if (!(o.isMesh && o.geometry && o.geometry.attributes.position)) return;
+    var a = o.geometry.attributes.position;
+    var m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+    for (var i = 0; i < a.count; i++) {
+      v.fromBufferAttribute(a, i).applyMatrix4(m);
+      P.push(v.x, v.y, v.z);
+    }
+  });
+  return P;
 }
-});
-return P;
-}
+
 function fitGun(proto, flip, upDown) {
-var P = collectPoints(proto), n = P.length / 3;
-if (n < 4) return false;
-var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
-for (var i = 0; i < n; i++) {
-for (var k = 0; k < 3; k++) {
-var c = P[i * 3 + k];
-if (c < mn[k]) mn[k] = c;
-if (c > mx[k]) mx[k] = c;
+  var P = collectPoints(proto), n = P.length / 3;
+  if (n < 4) return false;
+  var mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (var i = 0; i < n; i++) {
+    for (var k = 0; k < 3; k++) {
+      var c = P[i * 3 + k];
+      if (c < mn[k]) mn[k] = c;
+      if (c > mx[k]) mx[k] = c;
+    }
+  }
+  var size = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
+  var ord = [0, 1, 2].sort(function (a, b) { return size[b] - size[a]; });
+  var L = ord[0], H = ord[1];
+  if (size[L] < 1e-6 || size[H] < 1e-6) return false;
+  var endStat = function (lo, hi) {
+    var hmin = Infinity, hmax = -Infinity, hs = 0, cnt = 0;
+    for (var j = 0; j < n; j++) {
+      var f = (P[j * 3 + L] - mn[L]) / size[L];
+      if (f < lo || f > hi) continue;
+      var h = P[j * 3 + H];
+      if (h < hmin) hmin = h;
+      if (h > hmax) hmax = h;
+      hs += h; cnt++;
+    }
+    return { ext: cnt ? hmax - hmin : 0, mean: cnt ? hs / cnt : 0 };
+  };
+  var lowEnd = endStat(0, 0.28), highEnd = endStat(0.72, 1);
+  var gripLow0 = lowEnd.ext >= highEnd.ext;
+  var g0 = gripLow0 ? lowEnd : highEnd, m0 = gripLow0 ? highEnd : lowEnd;
+  var sH = g0.mean < m0.mean ? 1 : -1;
+  if (upDown) sH = -sH;
+  var gripLow = flip ? !gripLow0 : gripLow0;
+  var sL = gripLow ? 1 : -1;
+  var gLo = gripLow ? 0 : 0.72, gHi = gripLow ? 0.28 : 1;
+  var G = new THREE.Vector3(), gc = 0;
+  for (var j2 = 0; j2 < n; j2++) {
+    var f2 = (P[j2 * 3 + L] - mn[L]) / size[L];
+    if (f2 < gLo || f2 > gHi) continue;
+    var hh = P[j2 * 3 + H];
+    var u = sH > 0 ? (hh - mn[H]) / size[H] : (mx[H] - hh) / size[H];
+    if (u > 0.5) continue;
+    G.x += P[j2 * 3]; G.y += P[j2 * 3 + 1]; G.z += P[j2 * 3 + 2]; gc++;
+  }
+  if (gc) G.multiplyScalar(1 / gc);
+  else G.set((mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2);
+  var ex = new THREE.Vector3().setComponent(L, sL);
+  var ey = new THREE.Vector3().setComponent(H, sH);
+  var ez = new THREE.Vector3().crossVectors(ex, ey);
+  proto.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ex, ey, ez).transpose());
+  var sc = 1 / size[L];
+  proto.scale.setScalar(sc);
+  proto.position.copy(G.multiplyScalar(sc).applyQuaternion(proto.quaternion).negate());
+  proto.updateMatrixWorld(true);
+  return true;
 }
-}
-var size = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
-var ord = [0, 1, 2].sort(function (a, b) { return size[b] - size[a]; });
-var L = ord[0], H = ord[1];          // L — вдоль ствола, H — высота
-if (size[L] < 1e-6 || size[H] < 1e-6) return false;
-// статистика по высоте на двух концах длинной оси
-var endStat = function (lo, hi) {
-var hmin = Infinity, hmax = -Infinity, hs = 0, cnt = 0;
-for (var j = 0; j < n; j++) {
-var f = (P[j * 3 + L] - mn[L]) / size[L];
-if (f < lo || f > hi) continue;
-var h = P[j * 3 + H];
-if (h < hmin) hmin = h;
-if (h > hmax) hmax = h;
-hs += h; cnt++;
-}
-return { ext: cnt ? hmax - hmin : 0, mean: cnt ? hs / cnt : 0 };
-};
-var lowEnd = endStat(0, 0.28), highEnd = endStat(0.72, 1);
-// рукоять — тот конец, где модель «свисает» вниз сильнее (выше по высоте)
-var gripLow0 = lowEnd.ext >= highEnd.ext;
-var g0 = gripLow0 ? lowEnd : highEnd, m0 = gripLow0 ? highEnd : lowEnd;
-var sH = g0.mean < m0.mean ? 1 : -1;          // знак «вверх» по оси H
-if (upDown) sH = -sH;
-var gripLow = flip ? !gripLow0 : gripLow0;
-var sL = gripLow ? 1 : -1;                    // от рукояти к стволу
-// центр хвата: нижняя половина рукояти
-var gLo = gripLow ? 0 : 0.72, gHi = gripLow ? 0.28 : 1;
-var G = new THREE.Vector3(), gc = 0;
-for (var j2 = 0; j2 < n; j2++) {
-var f2 = (P[j2 * 3 + L] - mn[L]) / size[L];
-if (f2 < gLo || f2 > gHi) continue;
-var hh = P[j2 * 3 + H];
-var u = sH > 0 ? (hh - mn[H]) / size[H] : (mx[H] - hh) / size[H];
-if (u > 0.5) continue;
-G.x += P[j2 * 3]; G.y += P[j2 * 3 + 1]; G.z += P[j2 * 3 + 2]; gc++;
-}
-if (gc) G.multiplyScalar(1 / gc);
-else G.set((mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2);
-var ex = new THREE.Vector3().setComponent(L, sL);
-var ey = new THREE.Vector3().setComponent(H, sH);
-var ez = new THREE.Vector3().crossVectors(ex, ey);
-proto.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ex, ey, ez).transpose());
-var sc = 1 / size[L];
-proto.scale.setScalar(sc);
-proto.position.copy(G.multiplyScalar(sc).applyQuaternion(proto.quaternion).negate());
-proto.updateMatrixWorld(true);
-console.log('[BrixFirstPerson] револьвер: ось ствола=' + 'xyz'[L] + (sL > 0 ? '+' : '-') +
-', верх=' + 'xyz'[H] + (sH > 0 ? '+' : '-') + (flip ? ' (flip)' : '') + (upDown ? ' (upDown)' : ''));
-return true;
-}
-// Базовая поза (общая)
+
 var IDLE = {
-hy: 0, sx: 2, sy: 0, hx: 0,
-ltx: 4, ltk: 6, rtx: -3, rtk: 8,
-rx: 0.22, ry: -0.62, rz: 0.5, rphi: 28, ryaw: 6, roll: 90, curl: 0.9, thumb: 0.8,
-lx: -0.25, ly: -0.85, lz: 0.12, lcurl: 0.35
+  hy: 0, sx: 2, sy: 0, hx: 0,
+  ltx: 4, ltk: 6, rtx: -3, rtk: 8,
+  rx: 0.22, ry: -0.62, rz: 0.5, rphi: 28, ryaw: 6, roll: 90, curl: 0.9, thumb: 0.8,
+  lx: -0.25, ly: -0.85, lz: 0.12, lcurl: 0.35
 };
-// Поза idle с ТОПОРОМ
+
 var FIDLE_AXE = Object.assign({}, IDLE, {
-sx: 0, hx: 0,
-rx: 0.12, ry: 0.08, rz: 0.8, rphi: 35, ryaw: 8, roll: 90, curl: 0.9,
-lx: -0.1, ly: -0.05, lz: 0.72, lcurl: 0.3
+  sx: 0, hx: 0,
+  rx: 0.12, ry: 0.08, rz: 0.8, rphi: 35, ryaw: 8, roll: 90, curl: 0.92,
+  lx: -0.1, ly: -0.05, lz: 0.72, lcurl: 0.35
 });
-// ✅ v0.4.40 поза idle с БУЛАВОЙ: оружие тяжёлое и ДЛИННОЕ (0.95 м) —
-// держим ЧУТЬ БЛИЖЕ К ЦЕНТРУ и с меньшим наклоном (rz↓), чтобы рукоять
-// и кисть не уходили за нижнюю кромку экрана, как с топором
+
 var FIDLE_MACE = Object.assign({}, FIDLE_AXE, {
-rx: 0.16, ry: 0.10, rz: 0.66, rphi: 30
+  rx: 0.16, ry: 0.10, rz: 0.66, rphi: 30, curl: 0.95
 });
-/* ✅ v0.4.53 поза idle с ФАКЕЛОМ: факел длинный и горящий — держим его
-ВЕРТИКАЛЬНЕЕ топора (rz↓, rphi↓), чтобы пламя было видно НАД кистью
-и не «торчало» в лицо, и чуть ближе к центру */
+
 var FIDLE_TORCH = Object.assign({}, FIDLE_AXE, {
-rx: 0.16, ry: 0.10, rz: 0.64, rphi: 22, roll: 90
+  rx: 0.16, ry: 0.10, rz: 0.64, rphi: 22, roll: 90, curl: 0.88
 });
-// ✅ v0.4.41 поза idle с С4: обе руки ПО ЦЕНТРУ, симметрично (rx ↔ lx),
-// ладони вертикальны (как у револьвера rphi 0 / roll 90) — блок между
-// ними. rz 0.62 (не ближе — иначе кисти уходят НИЖЕ кадра камеры рук),
-// ry 0.24 — блок по центру экрана. ВАЖНО: объявляется
-// ПОСЛЕ IDLE (Object.assign выполняется при загрузке модуля — раньше
-// стояло выше IDLE и теряло базовые поля: p.ltx был undefined → NaN
-// во всех костях → руки исчезали)
+
 var FIDLE_C4 = Object.assign({}, IDLE, {
-sx: 0, hx: 0,
-rx: 0.22, ry: 0.28, rz: 0.74, rphi: 0, ryaw: 0, roll: 90,
-curl: 0.85, thumb: 0.45,
-lx: -0.22, ly: 0.28, lz: 0.74, lcurl: 0.85
+  sx: 0, hx: 0,
+  rx: 0.22, ry: 0.28, rz: 0.74, rphi: 0, ryaw: 0, roll: 90,
+  curl: 0.88, thumb: 0.48,
+  lx: -0.22, ly: 0.28, lz: 0.74, lcurl: 0.88
 });
-/* ✅ v0.4.49 поза idle со ШПРИЦЕМ: правая держит шприц иглой вверх-
-вперёд (любуется, как в референсе), пальцы раскрыты (ствол виден),
-левая расслаблена. В покое игла не привязана к левой руке */
+
+/* Стойка для бура: правая сзади на рукояти, левая впереди на корпусе (как цевьё) */
+var FIDLE_DRILL = Object.assign({}, IDLE, {
+  sx: 0, hx: 0,
+  rx: 0.12, ry: -0.12, rz: 0.54, rphi: 0, ryaw: 0, roll: 90,
+  curl: 0.90, thumb: 0.52,
+  lx: -0.12, ly: 0.04, lz: 0.70, lcurl: 0.90, lthumb: 0.48
+});
+
+/* Стойка шприца: две руки, правая держит шприц, левая рядом в кадре */
 var FIDLE_SYR = Object.assign({}, IDLE, {
-sx: 0, hx: 0,
-rx: 0.11, ry: 0.32, rz: 0.50, rphi: 0, ryaw: 0, roll: 90,
-curl: 0.62, thumb: 0.55,
-lx: -0.10, ly: -0.03, lz: 0.50, lcurl: 0.40
+  sx: 0, hx: 0,
+  rx: 0.14, ry: 0.16, rz: 0.56, rphi: 0, ryaw: 0, roll: 90,
+  curl: 0.68, thumb: 0.55,
+  lx: -0.14, ly: 0.06, lz: 0.58, lcurl: 0.35
 });
-// ✅ Поза idle с ЖЕЛЕЗНОЙ КИРКОЙ (две руки на рукояти; левая ставится сама).
-// ✅ v0.2.8: кирка держится БЛИЖЕ к груди и ПО ЦЕНТРУ (rx↓, rz↓) — раньше
-// она висела в 0.5 м впереди справа, и левая рука (размах 0.55 м)
-// НЕ ДОТЯГИВАЛАСЬ до рукояти на 13 см — хват был кривой.
-// ОСИ: rx — вбок (Rt), ry — вверх/вниз (Ut), rz — вперёд (Ft)
+
 var FIDLE_PICK = Object.assign({}, FIDLE_AXE, {
-rx: 0.02, ry: 0.02, rz: 0.52,   // кирка перед грудью: не у самого лица,
-// но в досягаемости левой руки
-curl: 0.95                       // наклон как у топора (rphi 35, ryaw 8)
+  rx: 0.02, ry: 0.02, rz: 0.52,
+  curl: 0.95
 });
-// ✅ v0.4.6 поза idle с РЕВОЛЬВЕРом: правая рука сбоку-спереди и НИЖЕ линии
-// взгляда (не закрывает центр экрана), ладонь вертикальна. Левая рука для
-// револьвера ставится от правой (см. pose) — lx/ly/lz здесь не используются
+
 var FIDLE_REV = Object.assign({}, IDLE, {
-sx: 0, hx: 0,
-rx: RV.rx, ry: RV.ry, rz: RV.rz, rphi: 0, ryaw: 0, roll: 90, curl: 0.95, thumb: 0.95,
-lx: 0, ly: 0, lz: 0, lcurl: 0.6
+  sx: 0, hx: 0,
+  rx: RV.rx, ry: RV.ry, rz: RV.rz, rphi: 0, ryaw: 0, roll: 90, curl: 0.95, thumb: 0.95,
+  lx: 0, ly: 0, lz: 0, lcurl: 0.65
 });
-// ✅ v0.5.22 поза ПРИЦЕЛИВАНИЯ (револьвер/дробовик): оружие ПО ЦЕНТРУ
-// экрана — рука подводится к оси взгляда (rx ≈ 0), ствол ровно вперёд.
-// Было rx −0.08: прицел сидел справа-снизу («стрелять в сторону»)
+
+/* Прицеливание на ПКМ для револьвера и дробовика (как прицел дробовика) */
 var FPOSE_AIM = Object.assign({}, FIDLE_REV, {
-rx: -0.02, ry: RV.ry + 0.34, rz: RV.rz + 0.06, rphi: 0, ryaw: 0, curl: 1, thumb: 1,
-lcurl: 0.7
+  rx: -0.10, ry: RV.ry + 0.36, rz: RV.rz + 0.14,
+  rphi: 0, ryaw: 0, curl: 1, thumb: 1,
+  lcurl: 0.78, sx: -2, sy: 6
 });
-// ✅ v0.4.22 БЕГ с револьвером/дробовиком: оружие ПРИЖИМАЕТСЯ К ГРУДИ —
-// рука поднимается выше и ближе к телу (rz меньше — локоть согнут);
-// ствол вверх-влево по диагонали делает placeRevolver/placeShotgun
-// (плавный поворот по _runW) — та же идея, что F_RUN_AK у калаша
+
 var F_RUN_GUN = Object.assign({}, FIDLE_REV, {
-rx: -0.02, ry: 0.16, rz: 0.44, rphi: 0, ryaw: 0, curl: 1, thumb: 1,
-lcurl: 0.7
+  rx: -0.02, ry: 0.16, rz: 0.44, rphi: 0, ryaw: 0, curl: 1, thumb: 1,
+  lcurl: 0.72
 });
+
 function lerpP(a, b, t) {
-var o = {};
-for (var k in a) o[k] = (typeof a[k] === 'number' && typeof b[k] === 'number') ? a[k] + (b[k] - a[k]) * t : a[k];
-return o;
+  var o = {};
+  for (var k in a) {
+    o[k] = (typeof a[k] === 'number' && typeof b[k] === 'number')
+      ? a[k] + (b[k] - a[k]) * t
+      : a[k];
+  }
+  return o;
 }
+
 var mk = function (base) {
-return function (t, p, e) { return { t: t, p: Object.assign({}, base, p), e: e }; };
+  return function (t, p, e) { return { t: t, p: Object.assign({}, base, p), e: e }; };
 };
+
 var k1Axe = mk(FIDLE_AXE);
 var k1Pick = mk(FIDLE_PICK);
-var k1Rev = mk(FIDLE_REV);   // ✅ v0.4.5: кейфреймы револьвера
-var k1Sg = mk(FIDLE_REV);    // ✅ v0.4.19: кейфреймы дробовика (стойка та же)
+var k1Rev = mk(FIDLE_REV);
+var k1Sg = mk(FIDLE_REV);
 var k1C4 = mk(FIDLE_C4);
-var k1Syr = mk(FIDLE_SYR);   // ✅ v0.4.46 кейфреймы шприца     // ✅ v0.4.41: кейфреймы С4 (обе руки симметрично)
+var k1Syr = mk(FIDLE_SYR);
+var k1Torch = mk(FIDLE_TORCH);
+var k1Hammer = mk(FIDLE_MACE);
+var k1Drill = mk(FIDLE_DRILL);
+var k1Ak = mk(FIDLE_AK);
+var k1Tp = mk(FIDLE_TP);
+
+/* Прямой и боковой удары для инструментов + плавный осмотр на T */
 var CL = {
-// --- ТОПОР (Каменный/Железный) ---
-atk1: {
-dur: 0.9, // Быстрее, чем было (было 1.2)
-keys: [
-k1Axe(0,    {}),
-// Замах назад-вверх
-k1Axe(0.15, { rx: 0.45, ry: 0.15, rphi: -15, curl: 1, rz: 0.7 }),
-// Пик замаха
-k1Axe(0.30, { rx: 0.60, ry: 0.40, rphi: -25, curl: 1, rz: 0.65 }),
-// УДАР ВНИЗ (резкий)
-k1Axe(0.45, { rx: -0.20, ry: -0.40, rphi: 85, curl: 1, rz: 0.9 }, 'in'),
-// Возврат
-k1Axe(0.60, { rx: 0.10, ry: 0.10, rphi: 40, curl: 0.9 }),
-k1Axe(0.90, {})
-]
-},
-atk2: {
-dur: 0.9,
-keys: [
-k1Axe(0,    {}),
-// Боковой замах (более широкий)
-k1Axe(0.15, { rx: 0.50, ry: 0.20, rphi: -10, curl: 1, rz: 0.7 }),
-k1Axe(0.30, { rx: 0.70, ry: 0.30, rphi: -20, curl: 1, rz: 0.6 }),
-// УДАР (диагональный)
-k1Axe(0.45, { rx: -0.30, ry: -0.30, rphi: 90, curl: 1, rz: 0.95 }, 'in'),
-// Возврат
-k1Axe(0.60, { rx: 0.05, ry: 0.05, rphi: 45, curl: 0.9 }),
-k1Axe(0.90, {})
-]
-},
-
-// --- КИРКА (Каменная/Железная) ---
-atkP: {
-dur: 0.8, // Очень быстро
-keys: [
-k1Pick(0,    {}),
-// Поднятие вверх (строго вертикально)
-k1Pick(0.20, { rx: 0.0, ry: 0.60, rz: 0.60, rphi: 0, curl: 1 }),
-// УДАР ВНИЗ (сила гравитации)
-k1Pick(0.35, { rx: 0.0, ry: -0.50, rz: 0.90, rphi: 95, curl: 1 }, 'in'),
-// Отскок (пружина)
-k1Pick(0.45, { rx: 0.0, ry: -0.20, rz: 0.85, rphi: 80, curl: 0.9 }),
-k1Pick(0.80, {})
-]
-},
-
-// --- ОГНЕСТРЕЛ (Револьвер/Дробовик) ---
-shoot: {
-dur: 0.25, // Очень резко
-keys: [
-k1Rev(0,    {}),
-// Мгновенный кик назад-вверх
-k1Rev(0.05, { ry: RV.ry + 0.08, rz: RV.rz - 0.15, rphi: -20, sx: -2.0 }),
-// Быстрый возврат
-k1Rev(0.15, { ry: RV.ry + 0.02, rz: RV.rz - 0.05, rphi: -5, sx: -0.5 }),
-k1Rev(0.25, {})
-]
-},
-shootSg: {
-dur: 0.35, // Дробовик тяжелее
-keys: [
-k1Sg(0,    {}),
-k1Sg(0.05, { ry: RV.ry + 0.10, rz: RV.rz - 0.20, rx: RV.rx - 0.05, rphi: -25, sx: -2.5 }),
-k1Sg(0.20, { ry: RV.ry + 0.03, rz: RV.rz - 0.10, rphi: -10, sx: -1.0 }),
-k1Sg(0.35, {})
-]
-},
-reload: {
-dur: 1.8, // Быстрее
-keys: [
-k1Rev(0,    {}),
-// Опускание вниз
-k1Rev(0.30, { ry: RV.ry - 0.60, rz: RV.rz - 0.25, rx: RV.rx + 0.10, rphi: 30, curl: 1, sx: 5 }, 'in'),
-// Пауза внизу
-k1Rev(1.00, { ry: RV.ry - 0.60, rz: RV.rz - 0.25, rx: RV.rx + 0.10, rphi: 30, curl: 1, sx: 6 }),
-// Поднятие
-k1Rev(1.40, { ry: RV.ry - 0.10, rz: RV.rz - 0.05, rphi: 10, curl: 0.95, sx: 2 }),
-k1Rev(1.8,  {})
-]
-},
-reloadSg: {
-dur: 2.0,
-keys: [
-k1Sg(0,    {}),
-k1Sg(0.30, { ry: RV.ry - 0.55, rz: RV.rz - 0.20, rx: RV.rx + 0.12, rphi: 35, curl: 1, sx: 5 }, 'in'),
-k1Sg(1.20, { ry: RV.ry - 0.55, rz: RV.rz - 0.20, rx: RV.rx + 0.12, rphi: 35, curl: 1, sx: 6 }),
-k1Sg(1.60, { ry: RV.ry - 0.10, rz: RV.rz - 0.05, rphi: 10, curl: 0.95, sx: 2 }),
-k1Sg(2.0,  {})
-]
-},
-
-// --- С4 ---
-c4Throw: {
-dur: 0.4, // Быстрый бросок
-keys: [
-k1C4(0,    {}),
-k1C4(0.10, { rx: 0.27, ry: 0.10, rz: 0.40, curl: 1, lx: -0.27, ly: 0.10, lz: 0.40, lcurl: 1 }),
-k1C4(0.25, { rx: 0.08, ry: 0.24, rz: 0.95, rphi: -8, curl: 0.2, thumb: 0.1, lx: -0.08, ly: 0.24, lz: 0.95, lcurl: 0.2 }, 'in'),
-k1C4(0.40, {})
-]
-},
-
-// --- ШПРИЦ ---
-syringe: {
-dur: 5.73,
-keys: [
-k1Syr(0,    {}),
-// Подготовка левой руки
-k1Syr(0.10, { rx: 0.09, ry: 0.34, rz: 0.50, curl: 0.62, thumb: 0.55, lx: -0.08, ly: 0.30, lz: 0.62, lcurl: 0.40 }, 'in'),
-k1Syr(0.22, { rx: 0.08, ry: 0.38, rz: 0.49, curl: 0.62, thumb: 0.55, lx: -0.25, ly: 0.34, lz: 0.85, lcurl: 0.30 }),
-// Поднесение правой
-k1Syr(0.30, { rx: -0.15, ry: 0.28, rz: 0.62, curl: 0.72, thumb: 0.6, lx: -0.25, ly: 0.34, lz: 0.85, lcurl: 0.30 }, 'in'),
-// Вход иглы (быстро)
-k1Syr(0.40, { rx: -0.45, ry: 0.33, rz: 0.75, curl: 0.80, thumb: 0.7, lx: -0.25, ly: 0.34, lz: 0.85, lcurl: 0.30 }),
-k1Syr(0.46, { rx: -0.47, ry: 0.33, rz: 0.75, curl: 0.85, thumb: 0.9, lx: -0.25, ly: 0.35, lz: 0.85, lcurl: 0.30 }, 'in'),
-// Укол (продавливание)
-k1Syr(0.52, { rx: -0.48, ry: 0.335, rz: 0.745, curl: 0.85, thumb: 1, lx: -0.25, ly: 0.35, lz: 0.85, lcurl: 0.30 }),
-k1Syr(0.60, { rx: -0.47, ry: 0.33, rz: 0.75, curl: 0.85, thumb: 1, lx: -0.25, ly: 0.35, lz: 0.85, lcurl: 0.30 }),
-// Извлечение
-k1Syr(0.68, { rx: -0.42, ry: 0.33, rz: 0.76, curl: 0.80, thumb: 0.7, lx: -0.25, ly: 0.35, lz: 0.85, lcurl: 0.30 }),
-k1Syr(0.76, { rx: -0.28, ry: 0.30, rz: 0.70, curl: 0.75, thumb: 0.6, lx: -0.22, ly: 0.30, lz: 0.78, lcurl: 0.32 }, 'in'),
-// Возврат
-k1Syr(0.84, { rx: 0.06, ry: 0.38, rz: 0.47, curl: 0.68, thumb: 0.55, lx: -0.12, ly: 0.30, lz: 0.58, lcurl: 0.38 }, 'in'),
-k1Syr(0.92, { lx: -0.12, ly: -0.02, lz: 0.50, lcurl: 0.40 }),
-k1Syr(1,    {})
-]
-},
-
-// --- КАЛАШ (АК) ---
-// ✅ Реалистичная перезарядка: снятие магазина -> новый магазин -> вставка
-akReload: {
-dur: 3.4, // Длительность как у звука
-keys: [
-// 0.0 - 0.5: Подготовка, левая рука тянется к магазину
-{ t: 0.0, p: Object.assign({}, FIDLE_AK), e: '' },
-{ t: 0.5, p: Object.assign({}, FIDLE_AK, {
-lx: 0.25, ly: 0.15, lz: 0.45, // Левая рука к магазину
-lcurl: 0.9, lthumb: 0.8,
-rx: 0.23, ry: 0.29, rz: 0.50, // Правая держит крепко
-curl: 0.9, thumb: 0.8
-}), e: 'in' },
-
-// 0.5 - 1.0: Отстегивание магазина (левая рука дергает вниз)
-{ t: 1.0, p: Object.assign({}, FIDLE_AK, {
-lx: 0.25, ly: -0.10, lz: 0.45, // Магазин отстегнут
-lcurl: 0.9, lthumb: 0.8,
-rx: 0.23, ry: 0.29, rz: 0.50,
-curl: 0.9, thumb: 0.8
-}), e: 'in' },
-
-// 1.0 - 1.5: Выброс старого магазина (левая рука уходит вниз-вбок)
-{ t: 1.5, p: Object.assign({}, FIDLE_AK, {
-lx: 0.35, ly: -0.40, lz: 0.30, // Старый магазин выброшен
-lcurl: 0.2, lthumb: 0.1,
-rx: 0.23, ry: 0.29, rz: 0.50,
-curl: 0.9, thumb: 0.8
-}), e: 'in' },
-
-// 1.5 - 2.0: Взятие нового магазина (левая рука идет к поясу/подсумку)
-{ t: 2.0, p: Object.assign({}, FIDLE_AK, {
-lx: 0.40, ly: -0.50, lz: 0.20, // Новый магазин взят
-lcurl: 0.9, lthumb: 0.8,
-rx: 0.23, ry: 0.29, rz: 0.50,
-curl: 0.9, thumb: 0.8
-}), e: 'in' },
-
-// 2.0 - 2.5: Поднос нового магазина к оружию
-{ t: 2.5, p: Object.assign({}, FIDLE_AK, {
-lx: 0.25, ly: 0.15, lz: 0.45, // Новый магазин у гнезда
-lcurl: 0.9, lthumb: 0.8,
-rx: 0.23, ry: 0.29, rz: 0.50,
-curl: 0.9, thumb: 0.8
-}), e: 'in' },
-
-// 2.5 - 3.0: Вставка магазина (резкий толчок вверх)
-{ t: 3.0, p: Object.assign({}, FIDLE_AK, {
-lx: 0.25, ly: 0.25, lz: 0.45, // Магазин защелкнулся
-lcurl: 0.9, lthumb: 0.8,
-rx: 0.23, ry: 0.29, rz: 0.50,
-curl: 0.9, thumb: 0.8,
-sx: -1, sy: 1 // Легкая тряска оружия
-}), e: 'in' },
-
-// 3.0 - 3.4: Возврат левой руки на цевье
-{ t: 3.4, p: Object.assign({}, FIDLE_AK), e: '' }
-]
-}
+  atk1: {
+    dur: 0.78,
+    keys: [
+      k1Axe(0, {}),
+      k1Axe(0.16, { rx: 0.24, ry: 0.36, rz: 0.42, rphi: -24, curl: 1, sx: -3 }),
+      k1Axe(0.32, { rx: 0.32, ry: 0.46, rz: 0.36, rphi: -34, curl: 1, sx: -5 }),
+      k1Axe(0.46, { rx: 0.04, ry: 0.02, rz: 0.96, rphi: 42, curl: 1, sx: 6 }, 'in'),
+      k1Axe(0.60, { rx: 0.08, ry: 0.05, rz: 0.86, rphi: 36, curl: 0.94 }),
+      k1Axe(0.78, {})
+    ]
+  },
+  atk2: {
+    dur: 0.82,
+    keys: [
+      k1Axe(0, {}),
+      k1Axe(0.16, { rx: 0.56, ry: 0.14, rz: 0.54, rphi: -16, curl: 1, sy: -14, sx: -2 }),
+      k1Axe(0.32, { rx: 0.74, ry: 0.22, rz: 0.48, rphi: -24, curl: 1, sy: -20, sx: -4 }),
+      k1Axe(0.48, { rx: -0.34, ry: 0.04, rz: 0.90, rphi: 78, curl: 1, sy: 22, sx: 5 }, 'in'),
+      k1Axe(0.64, { rx: -0.04, ry: 0.06, rz: 0.82, rphi: 44, curl: 0.94, sy: 6 }),
+      k1Axe(0.82, {})
+    ]
+  },
+  atkP: {
+    dur: 0.76,
+    keys: [
+      k1Pick(0, {}),
+      k1Pick(0.16, { rx: 0.14, ry: 0.42, rz: 0.34, rphi: -28, curl: 1, sx: -4 }),
+      k1Pick(0.32, { rx: 0.18, ry: 0.52, rz: 0.28, rphi: -36, curl: 1, sx: -6 }),
+      k1Pick(0.46, { rx: -0.04, ry: -0.10, rz: 0.94, rphi: 68, curl: 1, sx: 6 }, 'in'),
+      k1Pick(0.60, { rx: -0.02, ry: -0.04, rz: 0.74, rphi: 48, curl: 0.94 }),
+      k1Pick(0.76, {})
+    ]
+  },
+  atkPSide: {
+    dur: 0.80,
+    keys: [
+      k1Pick(0, {}),
+      k1Pick(0.16, { rx: 0.52, ry: 0.16, rz: 0.46, rphi: -18, curl: 1, sy: -15 }),
+      k1Pick(0.32, { rx: 0.68, ry: 0.24, rz: 0.40, rphi: -26, curl: 1, sy: -21 }),
+      k1Pick(0.48, { rx: -0.30, ry: -0.06, rz: 0.88, rphi: 82, curl: 1, sy: 20 }, 'in'),
+      k1Pick(0.64, { rx: -0.05, ry: -0.02, rz: 0.68, rphi: 54, curl: 0.94, sy: 5 }),
+      k1Pick(0.80, {})
+    ]
+  },
+  atkHFront: {
+    dur: 0.76,
+    keys: [
+      k1Hammer(0, {}),
+      k1Hammer(0.16, { rx: 0.20, ry: 0.38, rz: 0.36, rphi: -26, curl: 1, sx: -4 }),
+      k1Hammer(0.32, { rx: 0.26, ry: 0.48, rz: 0.30, rphi: -34, curl: 1, sx: -6 }),
+      k1Hammer(0.46, { rx: 0.04, ry: 0.02, rz: 0.92, rphi: 46, curl: 1, sx: 6 }, 'in'),
+      k1Hammer(0.60, { rx: 0.10, ry: 0.06, rz: 0.78, rphi: 36, curl: 0.95 }),
+      k1Hammer(0.76, {})
+    ]
+  },
+  atkHSide: {
+    dur: 0.80,
+    keys: [
+      k1Hammer(0, {}),
+      k1Hammer(0.16, { rx: 0.54, ry: 0.16, rz: 0.48, rphi: -16, curl: 1, sy: -14 }),
+      k1Hammer(0.32, { rx: 0.70, ry: 0.24, rz: 0.42, rphi: -24, curl: 1, sy: -20 }),
+      k1Hammer(0.48, { rx: -0.32, ry: 0.04, rz: 0.88, rphi: 78, curl: 1, sy: 22 }, 'in'),
+      k1Hammer(0.64, { rx: 0.02, ry: 0.07, rz: 0.74, rphi: 40, curl: 0.95, sy: 6 }),
+      k1Hammer(0.80, {})
+    ]
+  },
+  shoot: {
+    dur: 0.24,
+    keys: [
+      k1Rev(0, {}),
+      k1Rev(0.05, { ry: RV.ry + 0.085, rz: RV.rz - 0.16, rphi: -22, sx: -2.2 }),
+      k1Rev(0.15, { ry: RV.ry + 0.02, rz: RV.rz - 0.05, rphi: -6, sx: -0.6 }),
+      k1Rev(0.24, {})
+    ]
+  },
+  shootSg: {
+    dur: 0.34,
+    keys: [
+      k1Sg(0, {}),
+      k1Sg(0.05, { ry: RV.ry + 0.11, rz: RV.rz - 0.22, rx: RV.rx - 0.05, rphi: -26, sx: -2.8 }),
+      k1Sg(0.20, { ry: RV.ry + 0.03, rz: RV.rz - 0.10, rphi: -10, sx: -1.1 }),
+      k1Sg(0.34, {})
+    ]
+  },
+  reload: {
+    dur: 1.75,
+    keys: [
+      k1Rev(0, {}),
+      k1Rev(0.30, { ry: RV.ry - 0.34, rz: RV.rz - 0.12, rx: RV.rx + 0.06, rphi: 16, curl: 1, sx: 3 }),
+      k1Rev(1.05, { ry: RV.ry - 0.34, rz: RV.rz - 0.12, rx: RV.rx + 0.06, rphi: 16, curl: 1, sx: 3 }),
+      k1Rev(1.45, { ry: RV.ry - 0.06, rz: RV.rz - 0.02, rphi: 4, curl: 0.95, sx: 1 }),
+      k1Rev(1.75, {})
+    ]
+  },
+  reloadSg: {
+    dur: 1.95,
+    keys: [
+      k1Sg(0, {}),
+      k1Sg(0.32, { ry: RV.ry - 0.30, rz: RV.rz - 0.10, rx: RV.rx + 0.06, rphi: 18, curl: 1, sx: 3 }),
+      k1Sg(1.25, { ry: RV.ry - 0.30, rz: RV.rz - 0.10, rx: RV.rx + 0.06, rphi: 18, curl: 1, sx: 3 }),
+      k1Sg(1.65, { ry: RV.ry - 0.05, rz: RV.rz - 0.02, rphi: 4, curl: 0.95, sx: 1 }),
+      k1Sg(1.95, {})
+    ]
+  },
+  /* Плавный понятный осмотр пистолета/дробовика на T */
+  inspect: {
+    dur: 1.9,
+    keys: [
+      k1Rev(0, {}),
+      k1Rev(0.28, { rx: RV.rx - 0.04, ry: RV.ry + 0.12, rz: RV.rz + 0.04, rphi: -12, sx: -3, sy: 8 }),
+      k1Rev(0.95, { rx: RV.rx - 0.02, ry: RV.ry + 0.14, rz: RV.rz + 0.05, rphi: 12, sx: -2, sy: -10 }),
+      k1Rev(1.55, { rx: RV.rx, ry: RV.ry + 0.05, rz: RV.rz + 0.02, rphi: 2, sx: -1, sy: -3 }),
+      k1Rev(1.90, {})
+    ]
+  },
+  /* Плавный осмотр АК на T */
+  inspectRifle: {
+    dur: 2.1,
+    keys: [
+      k1Ak(0, {}),
+      k1Ak(0.30, { rx: 0.18, ry: 0.25, rz: 0.45, gw: 1, gyaw: 14, gpitch: -6, groll: 16, sx: -2, sy: 6 }),
+      k1Ak(1.05, { rx: 0.18, ry: 0.26, rz: 0.46, gw: 1, gyaw: -12, gpitch: 5, groll: -14, sx: -2, sy: -7 }),
+      k1Ak(1.65, { rx: 0.21, ry: 0.28, rz: 0.48, gw: 1, gyaw: 2, gpitch: 0, groll: 2, sx: -1 }),
+      k1Ak(2.10, {})
+    ]
+  },
+  /* Плавный осмотр Томпсона на T */
+  inspectTp: {
+    dur: 2.0,
+    keys: [
+      k1Tp(0, {}),
+      k1Tp(0.30, { rx: 0.08, ry: 0.25, rz: 0.35, gw: 1, gyaw: 12, gpitch: -5, groll: 14, sx: -2, sy: 6 }),
+      k1Tp(1.00, { rx: 0.08, ry: 0.26, rz: 0.36, gw: 1, gyaw: -10, gpitch: 4, groll: -12, sx: -2, sy: -6 }),
+      k1Tp(1.55, { rx: 0.10, ry: 0.28, rz: 0.37, gw: 1, gyaw: 0, gpitch: 0, groll: 0, sx: -1 }),
+      k1Tp(2.00, {})
+    ]
+  },
+  /* Плавный осмотр инструментов/предметов на T */
+  inspectTool: {
+    dur: 1.85,
+    keys: [
+      k1Axe(0, {}),
+      k1Axe(0.30, { rx: 0.08, ry: 0.16, rz: 0.72, rphi: -10, sx: -3, sy: 8 }),
+      k1Axe(0.95, { rx: 0.10, ry: 0.18, rz: 0.74, rphi: 14, sx: -2, sy: -8 }),
+      k1Axe(1.50, { rx: 0.11, ry: 0.10, rz: 0.78, rphi: 26, sx: -1 }),
+      k1Axe(1.85, {})
+    ]
+  },
+  c4Throw: {
+    dur: 0.40,
+    keys: [
+      k1C4(0, {}),
+      k1C4(0.10, { rx: 0.27, ry: 0.10, rz: 0.40, curl: 1, lx: -0.27, ly: 0.10, lz: 0.40, lcurl: 1 }),
+      k1C4(0.25, { rx: 0.08, ry: 0.24, rz: 0.95, rphi: -8, curl: 0.2, thumb: 0.1, lx: -0.08, ly: 0.24, lz: 0.95, lcurl: 0.2 }),
+      k1C4(0.40, {})
+    ]
+  },
+  c4Arm: {
+    dur: 1.50,
+    keys: [
+      k1C4(0, {}),
+      k1C4(0.35, { rx: 0.20, ry: 0.30, rz: 0.68, rphi: -6, sy: 6, lx: -0.20, ly: 0.30, lz: 0.68 }),
+      k1C4(0.95, { rx: 0.20, ry: 0.30, rz: 0.68, rphi: 6, sy: -6, lx: -0.20, ly: 0.30, lz: 0.68 }),
+      k1C4(1.50, {})
+    ]
+  },
+  torchWave: {
+    dur: 1.65,
+    keys: [
+      k1Torch(0, {}),
+      k1Torch(0.35, { rx: 0.12, ry: 0.16, rz: 0.66, rphi: 8, sy: 7 }),
+      k1Torch(1.00, { rx: 0.18, ry: 0.12, rz: 0.64, rphi: 24, sy: -7 }),
+      k1Torch(1.65, {})
+    ]
+  },
+  hammerSpin: {
+    dur: 1.60,
+    keys: [
+      k1Hammer(0, {}),
+      k1Hammer(0.35, { rx: 0.18, ry: 0.16, rz: 0.66, rphi: -10, sy: 8 }),
+      k1Hammer(1.00, { rx: 0.14, ry: 0.06, rz: 0.70, rphi: 38, sy: -8 }),
+      k1Hammer(1.60, {})
+    ]
+  },
+  drillPulse: {
+    dur: 1.70,
+    keys: [
+      k1Drill(0, {}),
+      k1Drill(0.35, { rx: 0.10, ry: -0.10, rz: 0.56, sy: 7 }),
+      k1Drill(1.00, { rx: 0.12, ry: -0.12, rz: 0.55, sy: -7 }),
+      k1Drill(1.70, {})
+    ]
+  },
+  /* Анимация шприца: две руки, шприц вбивается в левую руку */
+  syringe: {
+    dur: 3.4,
+    keys: [
+      k1Syr(0, {}),
+      k1Syr(0.16, { rx: 0.06, ry: 0.18, rz: 0.60, curl: 0.72, thumb: 0.65, lx: -0.12, ly: 0.10, lz: 0.62, lcurl: 0.38 }),
+      k1Syr(0.34, { rx: -0.14, ry: 0.18, rz: 0.66, curl: 0.84, thumb: 0.85, lx: -0.13, ly: 0.11, lz: 0.63, lcurl: 0.36 }),
+      k1Syr(0.50, { rx: -0.20, ry: 0.18, rz: 0.68, curl: 0.88, thumb: 1.00, lx: -0.13, ly: 0.11, lz: 0.63, lcurl: 0.36 }),
+      k1Syr(0.68, { rx: -0.20, ry: 0.18, rz: 0.68, curl: 0.88, thumb: 1.00, lx: -0.13, ly: 0.11, lz: 0.63, lcurl: 0.36 }),
+      k1Syr(0.84, { rx: 0.04, ry: 0.17, rz: 0.58, curl: 0.72, thumb: 0.60, lx: -0.14, ly: 0.07, lz: 0.59, lcurl: 0.35 }),
+      k1Syr(1.00, {})
+    ]
+  },
+  syrCheck: {
+    dur: 1.70,
+    keys: [
+      k1Syr(0, {}),
+      k1Syr(0.35, { rx: 0.10, ry: 0.20, rz: 0.58, thumb: 0.75, sy: 7, lx: -0.14, ly: 0.08, lz: 0.58 }),
+      k1Syr(1.05, { rx: 0.12, ry: 0.18, rz: 0.57, thumb: 0.60, sy: -7, lx: -0.14, ly: 0.06, lz: 0.58 }),
+      k1Syr(1.70, {})
+    ]
+  }
 };
 
 function sm(u) { return u * u * (3 - 2 * u); }
 function sample(keys, tn) {
-var i = 0;
-while (i < keys.length - 2 && tn >= keys[i + 1].t) i++;
-var a = keys[i], b = keys[i + 1];
-var u = Math.min(1, Math.max(0, (tn - a.t) / (b.t - a.t)));
-u = b.e === 'in' ? u * u * u : sm(u);
-var o = {};
-for (var k in a.p) o[k] = a.p[k] + (b.p[k] - a.p[k]) * u;
-return o;
+  var i = 0;
+  while (i < keys.length - 2 && tn >= keys[i + 1].t) i++;
+  var a = keys[i], b = keys[i + 1];
+  var u = Math.min(1, Math.max(0, (tn - a.t) / (b.t - a.t)));
+  u = b.e === 'in' ? u * u * u : sm(u);
+  var o = {};
+  for (var k in a.p) o[k] = a.p[k] + (b.p[k] - a.p[k]) * u;
+  return o;
 }
+
 /* ============================================================ */
 function FirstPersonPlayer(camera, renderer) {
-this.camera = camera;
-this.renderer = renderer || null;
-HANDS_CAM_POS = new THREE.Vector3(0, 1.7, 0);
-HANDS_CAM_TARGET = new THREE.Vector3(0, CAM_TARGET_Y, 5);
-this.handsScene = new THREE.Scene();
-// Свет на руки (как в репозитории)
-this.handsScene.add(new THREE.HemisphereLight(0xcfe0ff, 0x3a2e24, 0.8));
-var sun = new THREE.DirectionalLight(0xfff0dc, 2.3);
-sun.position.set(3, 5, 3.5);
-this.handsScene.add(sun);
-var rim = new THREE.DirectionalLight(0x7fa8ff, 1.1);
-rim.position.set(-3, 2.5, -3);
-this.handsScene.add(rim);
-var fill = new THREE.DirectionalLight(0xffc9a0, 0.5);
-fill.position.set(-3, 1, 3);
-this.handsScene.add(fill);
-this.handsCamera = new THREE.PerspectiveCamera(74, 1, 0.02, 200);
-this.model = null;
-this.axe = null;          // {holder, wrap} — каменный топор
-this.stonePick = null;    // {holder, wrap} — каменная кирка
-this.ironPick = null;     // {holder, wrap} — железная кирка
-this.ironAxe = null;      // {holder, wrap} — железный топор (v0.2.9)
-this.torch = null;        // ✅ v0.4.53 {holder, wrap} — факел (грузится отдельно)
-this.torchGlow = null;    // ✅ v0.4.53 PointLight-«уголёк» у пламени (руки)
-this.c4 = null;           // ✅ v0.4.41 {holder, wrap, proto} — С4 (грузится отдельно)
-this.revolver = null;     // {holder, wrap} — револьвер (v0.4.5)
-this.shotgun = null;      // {holder, wrap} — дробовик (v0.4.19)
-/* ✅ v0.4.35: rifle — и КАЛАШ, и ТОМПСОН (одна машина поз, своя
-модель и конфиг по kind: 'ak' | 'tp'; models — обе прото-группы) */
-this.rifle = null;        // {holder, proto, kind, models:{ak,tp}}
-/* ✅ v0.4.49 ШПРИЦ: {holder, norm, body, plunger, tipZ, _press} —
-запечённый предмет в правой кисти (поршень — отдельный меш);
-процедурный клип укола играет через _swingType как у всех */
-this.syringe = null;
-this._ads = 0;            // 0..1 прицеливание калаша
-this._runW = 0;           // 0..1 бег (автомат к груди)
-this._rec = 0; this._recV = 0;  // пружина отдачи
-this._shake = 0;          // дрожь после выстрела
-this._recSide = 0; this._recVert = 1;  // зигзаг отдачи
-this._shotCount = 0;
-this._rifleReload = false; this._rifleReloadT = 0;
-/* ✅ v0.14.2 ОТКАТ перезарядки АК к старой (просьба пользователя):
-машина с магазином удалена — снова простое опускание оружия (_rifleReload)
-+ звук ak_reload.wav (его играет gameworld). Доставание/убирание остаются */
-this._deployT = -1;           // анимация доставания (сек; -1 = не идёт)
-this._holsterT = -1;          // анимация убирания (сек; -1 = не идёт)
-this._holsterBase = null;     // захваченная поза holder при начале убирания
-this._swayLastYaw = null; this._swayLastPitch = null;  // прошлый yaw/pitch камеры
-this._swayOY = 0; this._swayOP = 0;   // сглаженные смещения sway (град)
-this.worldScene = null;       // сцена мира — ставит gameworld (для магазина)
-this._isRunning = false;
-this.axeHolder = null;    // ссылки для совместимости
-this.pickaxeHolder = null;
-this.handBone = null;
-this.loaded = false;
-this.visible = false;
-this._firstPerson = true;
-this._swingType = null;
-this._animTime = 0;
-this._clock = 0;
-this.currentWeapon = 'none';
-this._aiming = false;     // ✅ v0.4.5: ПКМ — прицеливание
-this._aimBlend = 0;       // 0..1 — плавное подведение к глазам
-/* ✅ v0.14.0 звуки калаша: доставание/убирание (ogg пользователя) +
-фазы перезарядки (магазин/затвор). load() можно звать до init —
-BrixSfx сам придержит URL до готовности контекста */
-if (window.BrixSfx && BrixSfx.load) {
-BrixSfx.load('akDeploy', 'assets/sfx/rifle/ak_deploy.ogg');
-BrixSfx.load('akHolster', 'assets/sfx/rifle/ak_holster.ogg');
-/* ✅ v0.14.2: фазовые звуки перезарядки (akMagOut/akMagIn/akBolt*) сняты
-вместе с анимацией магазина; перезарядка — ak_reload.wav (gameworld) */
+  this.camera = camera;
+  this.renderer = renderer || null;
+  HANDS_CAM_POS = new THREE.Vector3(0, 1.7, 0);
+  HANDS_CAM_TARGET = new THREE.Vector3(0, CAM_TARGET_Y, 5);
+  this.handsScene = new THREE.Scene();
+
+  this.handsScene.add(new THREE.HemisphereLight(0xcfe0ff, 0x3a2e24, 0.85));
+  var sun = new THREE.DirectionalLight(0xfff0dc, 2.35);
+  sun.position.set(3, 5, 3.5);
+  this.handsScene.add(sun);
+  var rim = new THREE.DirectionalLight(0x7fa8ff, 1.15);
+  rim.position.set(-3, 2.5, -3);
+  this.handsScene.add(rim);
+  var fill = new THREE.DirectionalLight(0xffc9a0, 0.55);
+  fill.position.set(-3, 1, 3);
+  this.handsScene.add(fill);
+
+  this.handsCamera = new THREE.PerspectiveCamera(74, 1, 0.02, 200);
+  this.model = null;
+  this.axe = null;
+  this.stonePick = null;
+  this.ironPick = null;
+  this.ironAxe = null;
+  this.hammer = null;
+  this.plan = null;
+  this.torch = null;
+  this.torchGlow = null;
+  this.c4 = null;
+  this.revolver = null;
+  this.shotgun = null;
+  this.rifle = null;
+  this.syringe = null;
+  this.drill = null;
+
+  this._ads = 0;
+  this._runW = 0;
+  this._rec = 0; this._recV = 0;
+  this._shake = 0;
+  this._recSide = 0; this._recVert = 1;
+  this._shotCount = 0;
+  this._rifleReload = false; this._rifleReloadT = 0;
+  this._deployT = -1;
+  this._holsterT = -1;
+  this._holsterBase = null;
+  this._swayLastYaw = null; this._swayLastPitch = null;
+  this._swayOY = 0; this._swayOP = 0;
+  this._genSwayY = 0; this._genSwayP = 0;
+  this._drillOn = false;
+  this._drillPushW = 0;
+  this.worldScene = null;
+  this._isRunning = false;
+  this.axeHolder = null;
+  this.pickaxeHolder = null;
+  this.handBone = null;
+  this.loaded = false;
+  this.visible = false;
+  this._firstPerson = true;
+  this._swingType = null;
+  this._animTime = 0;
+  this._clock = 0;
+  this.currentWeapon = 'none';
+  this._aiming = false;
+  this._aimBlend = 0;
+  this._skinItem = null;
+
+  if (window.BrixSfx && BrixSfx.load) {
+    BrixSfx.load('akDeploy', 'assets/sfx/rifle/ak_deploy.ogg');
+    BrixSfx.load('akHolster', 'assets/sfx/rifle/ak_holster.ogg');
+  }
+  this._load();
 }
-this._load();
-}
-/* ---------- загрузка моделей игрока и топора ---------- */
+
 FirstPersonPlayer.prototype._load = function () {
-var self = this;
-function loadModel(url) {
-return new Promise(function (ok, no) {
-BrixGLB.load(url, function (group) { ok(group); }, no);
-});
-}
-Promise.all([
-loadModel(PLAYER_URL),
-loadModel(AXE_URL),
-loadModel(SPICK_URL),
-loadModel(PICKAXE_URL),
-loadModel(IRON_AXE_URL)
-]).then(function (r) {
-self._init(r[0], r[1], r[2], r[3], r[4]);
-// ✅ v0.4.5: револьвер грузится ОТДЕЛЬНО (на file:// его нет во
-// встроенных моделях — руки остаются работоспособными без него)
-loadModel(REVOLVER_URL).then(function (rvg) {
-if (self._attachRevolver) self._attachRevolver(rvg);
-}).catch(function () {
-console.warn('[BrixFirstPerson] револьвер не загрузился (запускай через сервер) — руки работают, револьвер будет без модели');
-});
-// ✅ v0.4.19: дробовик тоже грузится ОТДЕЛЬНО (на file:// его нет во
-// встроенных моделях — руки остаются работоспособными без него)
-loadModel(SHOTGUN_URL).then(function (sg) {
-if (self._attachShotgun) self._attachShotgun(sg);
-}).catch(function () {
-console.warn('[BrixFirstPerson] дробовик не загрузился (запускай через сервер) — руки работают, дробовик будет без модели');
-});
-// ✅ v0.4.21: КАЛАШ тоже грузится отдельно (как револьвер/дробовик)
-loadModel(RIFLE_URL).then(function (akg) {
-if (self._attachRifle) self._attachRifle(akg);
-}).catch(function () {
-console.warn('[BrixFirstPerson] калаш не загрузился (запускай через сервер) — руки работают, калаш будет без модели');
-});
-// ✅ v0.4.35: ТОМПСОН — грузится отдельно, держится КАК КАЛАШ
-loadModel(TP_URL).then(function (tpg) {
-if (self._attachThompson) self._attachThompson(tpg);
-}).catch(function () {
-console.warn('[BrixFirstPerson] томпсон не загрузился (запускай через сервер) — руки работают, томпсон будет без модели');
-});
-// ✅ v0.4.41: С4 — грузится отдельно (модель пользователя)
-loadModel(C4_URL).then(function (cg) {
-if (self._attachC4) self._attachC4(cg);
-}).catch(function () {
-console.warn('[BrixFirstPerson] С4 не загрузился (запускай через сервер) — руки работают, С4 будет без модели');
-});
-/* ✅ v0.4.53: ФАКЕЛ — грузится ОТДЕЛЬНО (как С4). Модель уже
-в assets/models/torch.glb (на file:// его нет во встроенных моделях —
-руки работают, факел будет без модели) */
-loadModel(TORCH_URL).then(function (tg) {
-if (self._attachTorch) self._attachTorch(tg);
-}).catch(function () {
-console.warn('[BrixFirstPerson] факел не загрузился (запускай через сервер) — руки работают, факел будет без модели');
-});
-/* ✅ v0.4.46: ШПРИЦ — грузится ОТДЕЛЬНО С АНИМАЦИЕЙ (BrixGLB.loadAnim:
-клип из GLB — подъем/удержание/укол/убирание). На file:// его нет
-во встроенных моделях — руки работают, шприц будет без модели */
-new Promise(function (ok2, no2) {
-if (!BrixGLB.loadAnim) { no2(new Error('старый glb.js без loadAnim')); return; }
-BrixGLB.loadAnim(SYRINGE_URL, function (r2) { ok2(r2); }, no2);
-}).then(function (r2) {
-if (self._attachSyringe) self._attachSyringe(r2);
-}).catch(function () {
-console.warn('[BrixFirstPerson] шприц не загрузился (запускай через сервер) — руки работают, шприц будет без модели');
-});
-console.log('[BrixFirstPerson] руки готовы: топоры, кирки (v0.4.5, револьвер догружается отдельно)');
-}).catch(function (err) {
-console.error('[BrixFirstPerson] ошибка загрузки:', err);
-if (window.BrixFatal) {
-window.BrixFatal('не загрузились модели рук (' + (err && err.message ? err.message : err) + ') — в папке игры нет assets/models/player_claude.glb, stone_axe.glb, stone_pickaxe.glb, pickaxe.glb или iron_axe.glb (запускай через START-GAME.bat)');
-}
-});
+  var self = this;
+  function loadModel(url) {
+    return new Promise(function (ok, no) {
+      BrixGLB.load(url, function (group) { ok(group); }, no);
+    });
+  }
+  Promise.all([
+    loadModel(PLAYER_URL),
+    loadModel(AXE_URL),
+    loadModel(SPICK_URL),
+    loadModel(PICKAXE_URL),
+    loadModel(IRON_AXE_URL)
+  ]).then(function (r) {
+    self._init(r[0], r[1], r[2], r[3], r[4]);
+
+    loadModel(REVOLVER_URL).then(function (rvg) {
+      if (self._attachRevolver) self._attachRevolver(rvg);
+    }).catch(function () {});
+
+    loadModel(SHOTGUN_URL).then(function (sg) {
+      if (self._attachShotgun) self._attachShotgun(sg);
+    }).catch(function () {});
+
+    loadModel(RIFLE_URL).then(function (akg) {
+      if (self._attachRifle) self._attachRifle(akg);
+    }).catch(function () {});
+
+    loadModel(TP_URL).then(function (tpg) {
+      if (self._attachThompson) self._attachThompson(tpg);
+    }).catch(function () {});
+
+    loadModel(C4_URL).then(function (cg) {
+      if (self._attachC4) self._attachC4(cg);
+    }).catch(function () {});
+
+    loadModel(TORCH_URL).then(function (tg) {
+      if (self._attachTorch) self._attachTorch(tg);
+    }).catch(function () {});
+
+    loadModel(DRILL_URL).then(function (drg) {
+      if (self._attachDrill) self._attachDrill(drg);
+    }).catch(function () {});
+
+    new Promise(function (ok2, no2) {
+      if (!BrixGLB.loadAnim) { no2(new Error('нет loadAnim')); return; }
+      BrixGLB.loadAnim(SYRINGE_URL, function (r2) { ok2(r2); }, no2);
+    }).then(function (r2) {
+      if (self._attachSyringe) self._attachSyringe(r2);
+    }).catch(function () {});
+  }).catch(function (err) {
+    console.error('[BrixFirstPerson] ошибка загрузки:', err);
+  });
 };
-/* ---------- сборка: риг, кости, кадры кистей, топор, кирка ---------- */
+
 FirstPersonPlayer.prototype._init = function (pg, ag, spg, pkg, iag) {
-var model = pg;
-this.model = model;
-this.handsScene.add(model);
-model.updateMatrixWorld(true);
-// модель в сантиметрах? (Hips высоко) → ×0.01
-var hipsY = null;
-var findHips = function (o) {
-if (!o || hipsY !== null) return;
-if (o.isBone && /Hips/i.test(o.name || '')) {
-var p = new THREE.Vector3();
-o.getWorldPosition(p);
-hipsY = p.y; return;
-}
-if (o.children) for (var i = 0; i < o.children.length; i++) findHips(o.children[i]);
+  var model = pg;
+  this.model = model;
+  this.handsScene.add(model);
+  model.updateMatrixWorld(true);
+
+  var hipsY = null;
+  var findHips = function (o) {
+    if (!o || hipsY !== null) return;
+    if (o.isBone && /Hips/i.test(o.name || '')) {
+      var p = new THREE.Vector3();
+      o.getWorldPosition(p);
+      hipsY = p.y; return;
+    }
+    if (o.children) for (var i = 0; i < o.children.length; i++) findHips(o.children[i]);
+  };
+  findHips(model);
+  if (hipsY !== null && hipsY > 50) {
+    model.scale.multiplyScalar(0.01);
+    model.updateMatrixWorld(true);
+  }
+
+  var meshes = [];
+  var walkShadows = function (o) {
+    if (!o) return;
+    if (o.isMesh) {
+      o.castShadow = false;
+      o.receiveShadow = false;
+      o.frustumCulled = false;
+      meshes.push(o);
+    }
+    if (o.children) for (var i = 0; i < o.children.length; i++) walkShadows(o.children[i]);
+  };
+  walkShadows(model);
+  model.updateMatrixWorld(true);
+  this.meshes = meshes;
+
+  var B = {}, rest = {};
+  var walkBones = function (o) {
+    if (!o) return;
+    if (o.isBone) {
+      var k = (o.name || '').replace(/^mixamorig:?/, '').replace(/_\d+$/, '');
+      B[k] = o;
+    }
+    if (o.children) for (var i = 0; i < o.children.length; i++) walkBones(o.children[i]);
+  };
+  walkBones(model);
+  this.bones = B;
+
+  for (var k in B) {
+    var b = B[k];
+    rest[k] = {
+      q: b.quaternion.clone(),
+      s: b.scale.clone(),
+      p: b.position.clone(),
+      wq: b.getWorldQuaternion(new THREE.Quaternion())
+    };
+  }
+  this.rest = rest;
+
+  var wp = function (bone) { return bone.getWorldPosition(new THREE.Vector3()); };
+  var UP = new THREE.Vector3(0, 1, 0);
+  var RT = wp(B.RightShoulder).clone().sub(wp(B.LeftShoulder)).setY(0).normalize();
+  var FW = new THREE.Vector3().crossVectors(UP, RT);
+  var LF = RT.clone().negate();
+  this.UP = UP; this.RT = RT; this.FW = FW; this.LF = LF;
+  this.REST_ANKLE = wp(B.LeftFoot).y;
+
+  var HF = {}, AXC = {}, AXF = {}, AXN = {}, SG = {};
+  var loc = function (key, v) { return v.clone().applyQuaternion(rest[key].wq.clone().invert()); };
+  ['Left', 'Right'].forEach(function (s) {
+    var h = wp(B[s + 'Hand']);
+    var m = wp(B[s + 'HandMiddle1']);
+    var i2 = wp(B[s + 'HandIndex1']);
+    var pk = wp(B[s + 'HandPinky1']);
+    var f = m.clone().sub(h);
+    var palmLen = f.length(); f.normalize();
+    var a = i2.clone().sub(pk);
+    a.addScaledVector(f, -a.dot(f)).normalize();
+    var c = new THREE.Vector3().crossVectors(f, a);
+    var n = c.clone();
+    if (n.dot(new THREE.Vector3(-h.x, 0, 0)) < 0) n.negate();
+    HF[s] = {
+      f: f, a: a, c: c, n: n, palmLen: palmLen, h0: h.clone(),
+      wq: rest[s + 'Hand'].wq.clone(),
+      inv: B[s + 'Hand'].matrixWorld.clone().invert(),
+      ws: new THREE.Vector3().setFromMatrixScale(B[s + 'Hand'].matrixWorld).x
+    };
+    SG[s] = {
+      curl: Math.sign(new THREE.Vector3().crossVectors(a, f).dot(n)) || 1,
+      tf:   Math.sign(c.dot(n)) || 1,
+      tn:   Math.sign(new THREE.Vector3().crossVectors(n, a).dot(f)) || 1
+    };
+    ['Index', 'Middle', 'Ring', 'Pinky'].forEach(function (F) {
+      [1, 2, 3].forEach(function (kn) {
+        var key = s + 'Hand' + F + (kn);
+        AXC[key] = loc(key, a);
+      });
+    });
+    [1, 2, 3].forEach(function (kn) {
+      var key = s + 'HandThumb' + kn;
+      AXF[key] = loc(key, f);
+      AXN[key] = loc(key, n);
+    });
+  });
+  this.HF = HF; this.AXC = AXC; this.AXF = AXF; this.AXN = AXN; this.SG = SG;
+
+  var self = this;
+  var walkMat = function walkMat(o) {
+    if (!o) return;
+    if (o.isMesh) {
+      o.castShadow = false;
+      o.receiveShadow = false;
+      o.frustumCulled = false;
+      var m = o.material;
+      if (m) {
+        m.side = THREE.DoubleSide;
+        if (m.map) m.map.anisotropy = 8;
+        m.metalness = 0;
+        m.roughness = Math.max(m.roughness !== undefined ? m.roughness : 1, 0.75);
+      }
+    }
+    if (o.children) for (var i = 0; i < o.children.length; i++) walkMat(o.children[i]);
+  };
+
+  var makeTool = function (proto, targetLen, yawDeg, pivotY) {
+    fitToolLikeAxe(proto, targetLen);
+    if (yawDeg) proto.rotateY(yawDeg * D);
+    proto.position.y += pivotY;
+    walkMat(proto);
+    var wrap = new THREE.Group();
+    wrap.add(proto);
+    var holder = new THREE.Group();
+    holder.add(wrap);
+    B.RightHand.add(holder);
+    holder.visible = false;
+    return { holder: holder, wrap: wrap };
+  };
+
+  this.axe = makeTool(ag, AXE_TARGET_LEN, AXE_YAW, 0);
+  this.axeHolder = this.axe.holder;
+  this.stonePick = makeTool(spg, SPICK_TARGET_LEN, SPICK_YAW, 0);
+  this.ironPick = makeTool(pkg, PICKAXE_TARGET_LEN, PICKAXE_YAW, PICKAXE_PIVOT_Y);
+  this.pickaxeHolder = this.ironPick.holder;
+  this.ironAxe = makeTool(iag, IRON_AXE_TARGET_LEN, IRON_AXE_YAW, 0);
+
+  var HAMMER_URL = 'assets/models/mallet.glb';
+  this._attachHammerProcedural = function () {
+    if (self.hammer) return;
+    var hg = new THREE.Group();
+    var woodM = new THREE.MeshStandardMaterial({ color: 0x9a6f42, roughness: 0.85, metalness: 0.02 });
+    var steelM = new THREE.MeshStandardMaterial({ color: 0x6a6e74, roughness: 0.45, metalness: 0.7 });
+    var rubberM = new THREE.MeshStandardMaterial({ color: 0xd8d4ca, roughness: 0.72, metalness: 0.05 });
+    var handle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.52, 0.045), woodM);
+    handle.position.y = 0.26; hg.add(handle);
+    var head = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.11), steelM);
+    head.position.y = 0.545; hg.add(head);
+    var capL = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.05, 12), rubberM);
+    capL.rotation.z = Math.PI / 2; capL.position.set(-0.135, 0.545, 0); hg.add(capL);
+    var capR = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.05, 12), rubberM);
+    capR.rotation.z = Math.PI / 2; capR.position.set(0.135, 0.545, 0); hg.add(capR);
+    var wedge = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.115), steelM);
+    wedge.position.y = 0.615; hg.add(wedge);
+    walkMat(hg);
+    var hwrap = new THREE.Group(); hwrap.add(hg);
+    var hholder = new THREE.Group(); hholder.add(hwrap);
+    B.RightHand.add(hholder);
+    hholder.visible = self.currentWeapon === 'hammer' && self.visible;
+    self.hammer = { holder: hholder, wrap: hwrap };
+  };
+
+  this._attachHammer = function (mg) {
+    if (self.hammer) return;
+    fitToolLikeAxe(mg, HAMMER.len);
+    if (HAMMER.yaw) mg.rotateY(HAMMER.yaw * D);
+    walkMat(mg);
+    mg.traverse(function (o) {
+      if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; }
+    });
+    var hwrap = new THREE.Group(); hwrap.add(mg);
+    var hholder = new THREE.Group(); hholder.add(hwrap);
+    B.RightHand.add(hholder);
+    hholder.visible = self.currentWeapon === 'hammer' && self.visible;
+    self.hammer = { holder: hholder, wrap: hwrap };
+  };
+
+  new Promise(function (ok, no) {
+    BrixGLB.load(HAMMER_URL, function (g) { ok(g); }, no);
+  }).then(function (mg) {
+    self._attachHammer(mg);
+  }).catch(function () {
+    self._attachHammerProcedural();
+  });
+
+  this._attachTorch = function (tg) {
+    if (self.torch) return;
+    fitToolLikeAxe(tg, TORCH.len);
+    if (TORCH.yaw) tg.rotateY(TORCH.yaw * D);
+    walkMat(tg);
+    tg.traverse(function (o) {
+      if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; }
+    });
+    var glow = new THREE.PointLight(0xff9a4d, 0, 2.6, 2);
+    glow.castShadow = false;
+    glow.position.set(0, TORCH.len * 0.60, 0);
+    var twrap = new THREE.Group();
+    twrap.add(tg);
+    var tholder = new THREE.Group();
+    tholder.add(glow);
+    tholder.add(twrap);
+    B.RightHand.add(tholder);
+    tholder.visible = self.currentWeapon === 'torch' && self.visible;
+    self.torch = { holder: tholder, wrap: twrap };
+    self.torchGlow = glow;
+  };
+
+  this._attachDrill = function (dg) {
+    if (self.drill) return;
+    walkMat(dg);
+    dg.traverse(function (o) {
+      if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false; }
+    });
+
+    var gloveMeshes = [];
+    dg.traverse(function (o) {
+      if (!o.isMesh) return;
+      if (((o.material && o.material.name) || '') === 'M_Glove') gloveMeshes.push(o);
+    });
+    var glovePts = [];
+    gloveMeshes.forEach(function (m) {
+      var gb = new THREE.Box3().setFromObject(m);
+      if (!gb.isEmpty()) glovePts.push(gb.getCenter(new THREE.Vector3()));
+    });
+    gloveMeshes.forEach(function (m) {
+      if (m.parent) m.parent.remove(m);
+    });
+
+    var yellowMeshes = [];
+    dg.traverse(function (o) {
+      if (!o.isMesh) return;
+      if (((o.material && o.material.name) || '') === 'M_Yellow') yellowMeshes.push(o);
+    });
+    yellowMeshes.forEach(function (m) {
+      if (m.parent) m.parent.remove(m);
+    });
+
+    glovePts.sort(function (a, b) { return a.x - b.x; });
+
+    var drillGrips = {};
+    var handleBy = { r: 'JH_DBar', l: 'JH_HandleWood' };
+    dg.traverse(function (o) {
+      if (!o.isMesh) return;
+      var nm = (o.geometry && o.geometry.name) || o.name || '';
+      ['r', 'l'].forEach(function (k) {
+        if (nm === handleBy[k] && !drillGrips[k]) {
+          var hb = new THREE.Box3().setFromObject(o);
+          if (!hb.isEmpty()) drillGrips[k] = hb.getCenter(new THREE.Vector3());
+        }
+      });
+    });
+    if (!drillGrips.r && glovePts.length >= 1) drillGrips.r = glovePts[0];
+    if (!drillGrips.l && glovePts.length >= 2) drillGrips.l = glovePts[1];
+
+    var box = new THREE.Box3().setFromObject(dg);
+    var size = box.getSize(new THREE.Vector3());
+    var rawLen = Math.max(size.x, size.y, size.z) || 1;
+    var sc = (DRILL.len || 0.86) / rawLen;
+    dg.scale.setScalar(sc);
+    var c = box.getCenter(new THREE.Vector3()).multiplyScalar(sc);
+    dg.position.set(-c.x, -c.y, -c.z);
+
+    var dwrap = new THREE.Group();
+    dwrap.add(dg);
+
+    var _qZ = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 0, 1), (DRILL.untilt !== undefined ? DRILL.untilt : 0) * D);
+    var _qY = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 1, 0), (-90 + (DRILL.yaw || 0)) * D);
+    var _qX = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(1, 0, 0), (DRILL.pitch || 0) * D);
+    dwrap.quaternion.copy(_qX.multiply(_qY).multiply(_qZ));
+
+    var drillGripLocal = {};
+    ['r', 'l'].forEach(function (gk) {
+      if (!drillGrips[gk]) return;
+      var p = drillGrips[gk].clone().multiplyScalar(sc).sub(c);
+      p.applyQuaternion(dwrap.quaternion);
+      drillGripLocal[gk] = p;
+    });
+
+    /* Правая рука сзади (-Z), левая спереди (+Z, как цевьё) */
+    var halfBody = Math.max(size.x, size.z) * sc * 0.34;
+    if (!drillGripLocal.r) {
+      drillGripLocal.r = new THREE.Vector3(0.03, -0.05, -halfBody * 0.55);
+    }
+    if (!drillGripLocal.l) {
+      drillGripLocal.l = new THREE.Vector3(-0.02, -0.02, halfBody * 0.42);
+    }
+
+    var drillAxisLocal = new THREE.Vector3(0, 0, 1).applyQuaternion(dwrap.quaternion).normalize();
+    var dholder = new THREE.Group();
+    dholder.add(dwrap);
+    self.handsScene.add(dholder);
+    dholder.visible = self.currentWeapon === 'drill' && self.visible;
+    self.drill = {
+      holder: dholder,
+      wrap: dwrap,
+      proto: dg,
+      grips: drillGripLocal,
+      axisLocal: drillAxisLocal
+    };
+  };
+
+  this._attachC4 = function (cg) {
+    if (self.c4) return;
+    walkMat(cg);
+    var box = new THREE.Box3().setFromObject(cg);
+    var size = box.getSize(new THREE.Vector3());
+    var mx = Math.max(size.x, size.y, size.z) || 1;
+    cg.scale.setScalar(1 / mx);
+    var c = box.getCenter(new THREE.Vector3()).multiplyScalar(1 / mx);
+    cg.position.set(-c.x, -c.y, -c.z);
+    var cwrap = new THREE.Group();
+    cwrap.add(cg);
+    var cholder = new THREE.Group();
+    cholder.add(cwrap);
+    B.RightHand.add(cholder);
+    cholder.visible = self.currentWeapon === 'c4' && self.visible;
+    self.c4 = { holder: cholder, wrap: cwrap, proto: cg };
+    self._applyDesiredSkin();
+  };
+
+  this._attachSyringe = function (res) {
+    if (self.syringe || !res || !res.group) return;
+    var root = res.group;
+    root.updateMatrixWorld(true);
+    var sm = null;
+    root.traverse(function (o) {
+      if (sm || !o.isSkinnedMesh) return;
+      var mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (var i = 0; i < mats.length; i++) {
+        if (/syringe/i.test((mats[i] && mats[i].name) || '')) { sm = o; break; }
+      }
+    });
+    if (!sm || !sm.skeleton) return;
+
+    var skel = sm.skeleton;
+    var botonIdx = -1;
+    for (var bi = 0; bi < skel.bones.length; bi++) {
+      if (/boton/i.test(skel.bones[bi].name || '')) botonIdx = bi;
+    }
+
+    var meshInv = new THREE.Matrix4().copy(sm.matrixWorld).invert();
+    var bm = [];
+    for (var b2 = 0; b2 < skel.bones.length; b2++) {
+      bm.push(new THREE.Matrix4().multiplyMatrices(meshInv, skel.bones[b2].matrixWorld)
+        .multiply(skel.boneInverses[b2]));
+    }
+    var g0 = sm.geometry;
+    var posA = g0.attributes.position;
+    var siA = g0.attributes.skinIndex, swA = g0.attributes.skinWeight;
+    var n = posA.count;
+    var baked = new Float32Array(n * 3);
+    var isPl = new Uint8Array(n);
+    var vv = new THREE.Vector3(), tv = new THREE.Vector3(), bv = new THREE.Vector3();
+    for (var i = 0; i < n; i++) {
+      vv.fromBufferAttribute(posA, i);
+      tv.set(0, 0, 0);
+      var bestJ = 0, bestW = -1;
+      for (var k = 0; k < 4; k++) {
+        var w = swA.array[i * 4 + k];
+        if (w > bestW) { bestW = w; bestJ = siA.array[i * 4 + k]; }
+        if (w > 0.0001) {
+          bv.copy(vv).applyMatrix4(bm[siA.array[i * 4 + k]]).multiplyScalar(w);
+          tv.add(bv);
+        }
+      }
+      baked[i * 3] = tv.x; baked[i * 3 + 1] = tv.y; baked[i * 3 + 2] = tv.z;
+      if (bestJ === botonIdx) isPl[i] = 1;
+    }
+
+    var nA = g0.attributes.normal, uvA = g0.attributes.uv;
+    function splitGeo(needPl) {
+      var P = [], I = [], NN = [], UV = [];
+      var pushV = function (vi) {
+        I.push(P.length / 3);
+        P.push(baked[vi * 3], baked[vi * 3 + 1], baked[vi * 3 + 2]);
+        if (nA) NN.push(nA.array[vi * 3], nA.array[vi * 3 + 1], nA.array[vi * 3 + 2]);
+        if (uvA) UV.push(uvA.array[vi * 2], uvA.array[vi * 2 + 1]);
+      };
+      var idxA = g0.index;
+      if (idxA) {
+        for (var t = 0; t + 2 < idxA.count; t += 3) {
+          var v0 = idxA.array[t];
+          if (!!isPl[v0] === needPl) { pushV(v0); pushV(idxA.array[t + 1]); pushV(idxA.array[t + 2]); }
+        }
+      } else {
+        for (var t2 = 0; t2 + 2 < n; t2 += 3) {
+          if (!!isPl[t2] === needPl) { pushV(t2); pushV(t2 + 1); pushV(t2 + 2); }
+        }
+      }
+      var g2 = new THREE.BufferGeometry();
+      g2.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+      if (NN.length) g2.setAttribute('normal', new THREE.Float32BufferAttribute(NN, 3));
+      if (UV.length) g2.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
+      return g2;
+    }
+
+    var bodyGeo = splitGeo(false), plGeo = splitGeo(true);
+    var body = new THREE.Mesh(bodyGeo, sm.material);
+    var pl = plGeo && plGeo.attributes.position.count ? new THREE.Mesh(plGeo, sm.material) : null;
+    [body, pl].forEach(function (m) {
+      if (!m) return;
+      m.castShadow = false; m.receiveShadow = false; m.frustumCulled = false;
+      if (m.material) {
+        m.material.side = THREE.DoubleSide;
+        if (m.material.map) m.material.map.anisotropy = 8;
+      }
+    });
+
+    var norm = new THREE.Group();
+    norm.rotation.y = Math.PI;
+    norm.add(body);
+    if (pl) norm.add(pl);
+    var tmp = new THREE.Group();
+    tmp.add(norm);
+    tmp.updateMatrixWorld(true);
+    var box = new THREE.Box3().setFromObject(body);
+    if (pl) {
+      box.expandByPoint(new THREE.Box3().setFromObject(pl).min)
+         .expandByPoint(new THREE.Box3().setFromObject(pl).max);
+    }
+    var c1 = box.getCenter(new THREE.Vector3());
+    norm.position.set(-c1.x, -c1.y, (SYR2.tip || 0.08) - box.max.z);
+    var tipZ = (SYR2.tip || 0.08);
+
+    var holder = new THREE.Group();
+    holder.add(norm);
+    B.RightHand.add(holder);
+    holder.visible = self.currentWeapon === 'syringe' && self.visible;
+    self.syringe = { holder: holder, norm: norm, body: body, plunger: pl, tipZ: tipZ, _press: 0 };
+  };
+
+  (function () {
+    var tex = self._makePlanTexture();
+    var g = new THREE.Group();
+    var sheet = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.008, 0.3),
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0 }));
+    sheet.rotation.x = -0.12;
+    g.add(sheet);
+    var rollGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.3, 10);
+    var rollMat = new THREE.MeshStandardMaterial({ color: 0x8ba4b6, roughness: 0.92, metalness: 0 });
+    var r1 = new THREE.Mesh(rollGeo, rollMat);
+    r1.rotation.x = Math.PI / 2; r1.position.set(-0.21, 0.014, 0); g.add(r1);
+    var r2 = new THREE.Mesh(rollGeo, rollMat);
+    r2.rotation.x = Math.PI / 2; r2.position.set(0.21, 0.014, 0); g.add(r2);
+    walkMat(g);
+    var wrap = new THREE.Group();
+    wrap.add(g);
+    wrap.rotation.x = -0.55;
+    var holder = new THREE.Group();
+    holder.add(wrap);
+    B.RightHand.add(holder);
+    holder.visible = false;
+    self.plan = { holder: holder, wrap: wrap };
+  })();
+
+  this._attachRevolver = function (rvg) {
+    if (self.revolver) return;
+    walkMat(rvg);
+    var wrap = new THREE.Group();
+    wrap.add(rvg);
+    var holder = new THREE.Group();
+    holder.add(wrap);
+    B.RightHand.add(holder);
+    holder.visible = self.currentWeapon === 'revolver' && self.visible;
+    self.revolver = { holder: holder, wrap: wrap, proto: rvg };
+    self._refitRevolver();
+    self._applyDesiredSkin();
+  };
+
+  this._refitRevolver = function () {
+    if (!self.revolver) return;
+    fitGun(self.revolver.proto, !!REV.flip, !!REV.upDown);
+    self._revFlip = REV.flip;
+    self._revUD = REV.upDown;
+  };
+
+  this._attachShotgun = function (sg) {
+    if (self.shotgun) return;
+    walkMat(sg);
+    sg.traverse(function (o) {
+      if (o.isMesh && o.material) {
+        o.material.metalness = 1;
+        o.material.roughness = 1;
+      }
+    });
+    var wrap = new THREE.Group();
+    wrap.add(sg);
+    var holder = new THREE.Group();
+    holder.add(wrap);
+    B.RightHand.add(holder);
+    holder.visible = self.currentWeapon === 'shotgun' && self.visible;
+    self.shotgun = { holder: holder, wrap: wrap, proto: sg };
+    self._refitShotgun();
+  };
+
+  this._refitShotgun = function () {
+    if (!self.shotgun) return;
+    fitGun(self.shotgun.proto, !!SGN.flip, !!SGN.upDown);
+    self._sgFlip = SGN.flip;
+    self._sgUD = SGN.upDown;
+  };
+
+  this._attachRifle = function (akg) {
+    if (self.rifle && self.rifle.models && self.rifle.models.ak) return;
+    var box = new THREE.Box3().setFromObject(akg);
+    var size = box.getSize(new THREE.Vector3());
+    var len = Math.max(size.x, size.y, size.z);
+    if (len > 1) { akg.scale.multiplyScalar(RIFLE_CFGS.ak.len / len); akg.updateMatrixWorld(true); }
+    var walkAK = function (o) {
+      if (!o) return;
+      if (o.isMesh) {
+        o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
+        var m = o.material;
+        if (m) { m.side = THREE.DoubleSide; if (m.map) m.map.anisotropy = 8; }
+      }
+      if (o.children) for (var i = 0; i < o.children.length; i++) walkAK(o.children[i]);
+    };
+    walkAK(akg);
+    akg.visible = false;
+    if (!self.rifle) {
+      var holder = new THREE.Group();
+      holder.add(akg);
+      B.RightHand.add(holder);
+      holder.visible = false;
+      self.rifle = { holder: holder, proto: akg, kind: 'ak', models: {} };
+    } else {
+      self.rifle.holder.add(akg);
+    }
+    self.rifle.models.ak = akg;
+    self.rifle.holder.visible = self.visible &&
+      (self.currentWeapon === 'rifle' || self.currentWeapon === 'smg');
+    if (self.currentWeapon === 'rifle') self._setRifleModel('ak');
+
+    if (self.currentWeapon === 'rifle' || self.currentWeapon === 'smg') {
+      self._deployT = 0;
+      try { if (window.BrixSfx && self.rifle.kind === 'ak') BrixSfx.play('akDeploy', { volume: 0.8, jitter: 0.02 }); } catch (eDep2) {}
+    }
+  };
+
+  this._attachThompson = function (tpg) {
+    if (self.rifle && self.rifle.models && self.rifle.models.tp) return;
+    var box = new THREE.Box3().setFromObject(tpg);
+    var size = box.getSize(new THREE.Vector3());
+    var len = Math.max(size.x, size.y, size.z);
+    var k = TP_LEN / len;
+    var walkTP = function (o) {
+      if (!o) return;
+      if (o.isMesh) {
+        o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
+        var m = o.material;
+        if (m) { m.side = THREE.DoubleSide; if (m.map) m.map.anisotropy = 8; }
+      }
+      if (o.children) for (var i = 0; i < o.children.length; i++) walkTP(o.children[i]);
+    };
+    walkTP(tpg);
+
+    var inner = new THREE.Group();
+    inner.rotation.y = -Math.PI / 2;
+    inner.position.set(TP_GRIP_PT.z, -TP_GRIP_PT.y, -TP_GRIP_PT.x);
+    inner.add(tpg);
+    var tpProto = new THREE.Group();
+    tpProto.scale.setScalar(k);
+    tpProto.add(inner);
+    tpProto.visible = false;
+
+    if (!self.rifle) {
+      var holder = new THREE.Group();
+      holder.add(tpProto);
+      B.RightHand.add(holder);
+      holder.visible = false;
+      self.rifle = { holder: holder, proto: tpProto, kind: 'tp', models: {} };
+    } else {
+      self.rifle.holder.add(tpProto);
+    }
+    self.rifle.models.tp = tpProto;
+    self.rifle.holder.visible = self.visible &&
+      (self.currentWeapon === 'rifle' || self.currentWeapon === 'smg');
+    if (self.currentWeapon === 'smg') self._setRifleModel('tp');
+    self._applyDesiredSkin();
+  };
+
+  this._setRifleModel = function (kind) {
+    var rf = self.rifle;
+    if (!rf || !rf.models) return;
+    var proto = rf.models[kind];
+    if (!proto) return;
+    rf.kind = kind;
+    rf.proto = proto;
+    if (rf.models.ak) rf.models.ak.visible = kind === 'ak';
+    if (rf.models.tp) rf.models.tp.visible = kind === 'tp';
+  };
+
+  this.handBone = B.RightHand;
+  this._poseHelpers();
+  this.loaded = true;
+  this.setWeapon(this.currentWeapon === 'none' ? null : this.currentWeapon);
+  this._applyDesiredSkin();
 };
-findHips(model);
-if (hipsY !== null && hipsY > 50) {
-model.scale.multiplyScalar(0.01);
-model.updateMatrixWorld(true);
-console.log('[BrixFirstPerson] масштаб модели: ×0.01');
-}
-// меши (скелетные — SkinnedMesh)
-var meshes = [];
-var walkShadows = function (o) {
-if (!o) return;
-if (o.isMesh) {
-o.castShadow = false;
-o.receiveShadow = false;
-o.frustumCulled = false;
-meshes.push(o);
-}
-if (o.children) for (var i = 0; i < o.children.length; i++) walkShadows(o.children[i]);
-};
-walkShadows(model);
-model.updateMatrixWorld(true);
-this.meshes = meshes;
-// кости: имя без mixamorig: и суффикса _NN
-var B = {}, rest = {};
-var walkBones = function (o) {
-if (!o) return;
-if (o.isBone) {
-var k = (o.name || '').replace(/^mixamorig:?/, '').replace(/_\d+$/, '');
-B[k] = o;
-}
-if (o.children) for (var i = 0; i < o.children.length; i++) walkBones(o.children[i]);
-};
-walkBones(model);
-this.bones = B;
-for (var k in B) {
-var b = B[k];
-rest[k] = {
-q: b.quaternion.clone(),
-s: b.scale.clone(),
-/* ✅ v0.4.48 rest-ПОЗИЦИЯ кости: ретаргет шприца пишет position рук
-(v0.4.47), pose() обязан возвращать её на место каждый кадр —
-иначе после шприца руки у ВСЕХ предметов остаются сдвинутыми */
-p: b.position.clone(),
-wq: b.getWorldQuaternion(new THREE.Quaternion())
-};
-}
-this.rest = rest;
-var wp = function (bone) { return bone.getWorldPosition(new THREE.Vector3()); };
-var UP = new THREE.Vector3(0, 1, 0);
-var RT = wp(B.RightShoulder).clone().sub(wp(B.LeftShoulder)).setY(0).normalize();
-var FW = new THREE.Vector3().crossVectors(UP, RT);
-var LF = RT.clone().negate();
-this.UP = UP; this.RT = RT; this.FW = FW; this.LF = LF;
-this.REST_ANKLE = wp(B.LeftFoot).y;
-// кадры кистей: вперёд (f), вверх (a), нормаль (c/n), длина ладони
-var HF = {}, AXC = {}, AXF = {}, AXN = {}, SG = {};
-var loc = function (key, v) { return v.clone().applyQuaternion(rest[key].wq.clone().invert()); };
-['Left', 'Right'].forEach(function (s) {
-var h = wp(B[s + 'Hand']);
-var m = wp(B[s + 'HandMiddle1']);
-var i2 = wp(B[s + 'HandIndex1']);
-var pk = wp(B[s + 'HandPinky1']);
-var f = m.clone().sub(h);
-var palmLen = f.length(); f.normalize();
-var a = i2.clone().sub(pk);
-a.addScaledVector(f, -a.dot(f)).normalize();
-var c = new THREE.Vector3().crossVectors(f, a);
-var n = c.clone();
-if (n.dot(new THREE.Vector3(-h.x, 0, 0)) < 0) n.negate();
-HF[s] = {
-f: f, a: a, c: c, n: n, palmLen: palmLen, h0: h.clone(),
-wq: rest[s + 'Hand'].wq.clone(),
-inv: B[s + 'Hand'].matrixWorld.clone().invert(),
-ws: new THREE.Vector3().setFromMatrixScale(B[s + 'Hand'].matrixWorld).x
-};
-SG[s] = {
-curl: Math.sign(new THREE.Vector3().crossVectors(a, f).dot(n)) || 1,
-tf:   Math.sign(c.dot(n)) || 1,
-tn:   Math.sign(new THREE.Vector3().crossVectors(n, a).dot(f)) || 1
-};
-['Index', 'Middle', 'Ring', 'Pinky'].forEach(function (F) {
-[1, 2, 3].forEach(function (kn) {
-var key = s + 'Hand' + F + kn;
-AXC[key] = loc(key, a);
-});
-});
-[1, 2, 3].forEach(function (kn) {
-var key = s + 'HandThumb' + kn;
-AXF[key] = loc(key, f);
-AXN[key] = loc(key, n);
-});
-});
-this.HF = HF; this.AXC = AXC; this.AXF = AXF; this.AXN = AXN; this.SG = SG;
-/* ✅ сборка ИНСТРУМЕНТА: авто-подгонка (pivot модели не важен) →
-обёртка (wrap) хранит подгонку, а хват (placeLikeAxe) двигает
-ТОЛЬКО holder — подгонка не затирается */
-var self = this;
-var walkMat = function walkMat(o) {
-if (!o) return;
-if (o.isMesh) {
-o.castShadow = false;
-o.receiveShadow = false;
-o.frustumCulled = false;
-var m = o.material;
-if (m) {
-m.side = THREE.DoubleSide;
-if (m.map) m.map.anisotropy = 8;
-m.metalness = 0;
-m.roughness = Math.max(m.roughness !== undefined ? m.roughness : 1, 0.75);
-}
-}
-if (o.children) for (var i = 0; i < o.children.length; i++) walkMat(o.children[i]);
-};
-var makeTool = function (proto, targetLen, yawDeg, pivotY) {
-fitToolLikeAxe(proto, targetLen);
-if (yawDeg) proto.rotateY(yawDeg * D); // доворот головы вокруг рукояти
-proto.position.y += pivotY;
-walkMat(proto);
-var wrap = new THREE.Group();
-wrap.add(proto);
-var holder = new THREE.Group();
-holder.add(wrap);
-B.RightHand.add(holder);
-holder.visible = false;
-return { holder: holder, wrap: wrap };
-};
-/* КАМЕННЫЙ ТОПОР — модель stone_axe.glb (как в v0.2.3) */
-this.axe = makeTool(ag, AXE_TARGET_LEN, AXE_YAW, 0);
-this.axeHolder = this.axe.holder;
-/* КАМЕННАЯ КИРКА — одна правая рука, машет как топор */
-this.stonePick = makeTool(spg, SPICK_TARGET_LEN, SPICK_YAW, 0);
-/* ЖЕЛЕЗНАЯ КИРКА — две руки, один удар по прямой */
-this.ironPick = makeTool(pkg, PICKAXE_TARGET_LEN, PICKAXE_YAW, PICKAXE_PIVOT_Y);
-this.pickaxeHolder = this.ironPick.holder;
-/* ✅ ЖЕЛЕЗНЫЙ ТОПОР (v0.2.9) — одна правая рука, левая скрыта */
-this.ironAxe = makeTool(iag, IRON_AXE_TARGET_LEN, IRON_AXE_YAW, 0);
-/* ✅ v0.13.0 КИЯНКА — МОДЕЛЬ ПОЛЬЗОВАТЕЛЯ (mallet__free_asset.glb →
-assets/models/mallet.glb, текстуры пережаты до 1024px = 5.2 МБ):
-fitToolLikeAxe сам ставит рукоять вдоль длинной оси, нижний конец в
-кулак, длина HAMMER.len. Процедурные боксы — ЗАПАСНОЙ вариант, если
-GLB не загрузился (запуск с file://). Хват — placeLikeAxe, одна
-правая рука. Предмет для УЛУЧШЕНИЯ (Z) и РЕМОНТА (ЛКМ, v0.13.0) построек */
-var HAMMER_URL = 'assets/models/mallet.glb';
-/* HAMMER ({len, yaw}) объявлен в outer scope IIFE вверху файла (рядом
-с TORCH) — v0.13.0 fix ReferenceError: см. комментарий там */
-this._attachHammerProcedural = function () {
-if (self.hammer) return;
-var hg = new THREE.Group();
-var woodM = new THREE.MeshStandardMaterial({ color: 0x9a6f42,
-roughness: 0.85, metalness: 0.02 });
-var steelM = new THREE.MeshStandardMaterial({ color: 0x6a6e74,
-roughness: 0.45, metalness: 0.7 });
-var rubberM = new THREE.MeshStandardMaterial({ color: 0xd8d4ca,
-roughness: 0.72, metalness: 0.05 });
-var handle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.52, 0.045), woodM);
-handle.position.y = 0.26; hg.add(handle);
-var head = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.11), steelM);
-head.position.y = 0.545; hg.add(head);
-var capL = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.05, 12), rubberM);
-capL.rotation.z = Math.PI / 2; capL.position.set(-0.135, 0.545, 0); hg.add(capL);
-var capR = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.05, 12), rubberM);
-capR.rotation.z = Math.PI / 2; capR.position.set(0.135, 0.545, 0); hg.add(capR);
-var wedge = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.115), steelM);
-wedge.position.y = 0.615; hg.add(wedge);
-walkMat(hg);
-var hwrap = new THREE.Group(); hwrap.add(hg);
-var hholder = new THREE.Group(); hholder.add(hwrap);
-B.RightHand.add(hholder);
-hholder.visible = self.currentWeapon === 'hammer' && self.visible;
-self.hammer = { holder: hholder, wrap: hwrap };
-console.log('[BrixFirstPerson] киянка в руках готова (процедурная модель)');
-};
-this._attachHammer = function (mg) {
-if (self.hammer) return;
-fitToolLikeAxe(mg, HAMMER.len);
-if (HAMMER.yaw) mg.rotateY(HAMMER.yaw * D);
-walkMat(mg);
-mg.traverse(function (o) {
-if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; }
-});
-var hwrap = new THREE.Group(); hwrap.add(mg);
-var hholder = new THREE.Group(); hholder.add(hwrap);
-B.RightHand.add(hholder);
-hholder.visible = self.currentWeapon === 'hammer' && self.visible;
-self.hammer = { holder: hholder, wrap: hwrap };
-console.log('[BrixFirstPerson] киянка в руках готова (mallet.glb)');
-};
-/* ✅ v0.13.0 fix: loadModel определён ТОЛЬКО внутри _load — здесь (в _init)
-   его нет, ReferenceError обрывал инициализацию рук после киянки. Грузим
-   через BrixGLB.load напрямую, с запасным процедурным вариантом */
-new Promise(function (ok, no) {
-BrixGLB.load(HAMMER_URL, function (g) { ok(g); }, no);
-}).then(function (mg) {
-self._attachHammer(mg);
-}).catch(function () {
-console.warn('[BrixFirstPerson] mallet.glb не загрузился (запускай через сервер) — киянка будет процедурной');
-self._attachHammerProcedural();
-});
-/* ✅ v0.4.53 ФАКЕЛ — сборка КАК У ТОПОРА (fitToolLikeAxe: рукоять вдоль
-+Y, нижний конец в ладони, длина TORCH.len), но:
-• НИКАКИХ замахов (клипов удара нет — ЛКМ с факелом не работает);
-• НЕ бросает и НЕ принимает тени + геометрия уже без скелета и
-без анимации — факел дешевле кадра, чем любой инструмент;
-• у пламени маленький PointLight-«уголёк» (БЕЗ теней, радиус 2.5 м):
-включается ТОЛЬКО ночью и горит РОВНО (никакого мерцания) */
-this._attachTorch = function (tg) {
-if (self.torch) return;
-fitToolLikeAxe(tg, TORCH.len);
-if (TORCH.yaw) tg.rotateY(TORCH.yaw * D);
-walkMat(tg);
-tg.traverse(function (o) {
-if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; }
-});
-var glow = new THREE.PointLight(0xff9a4d, 0, 2.5, 2);
-glow.castShadow = false;
-glow.position.set(0, TORCH.len * 0.60, 0);   // у головы факела (пламя)
-var twrap = new THREE.Group();
-twrap.add(tg);
-var tholder = new THREE.Group();
-tholder.add(glow);
-tholder.add(twrap);
-B.RightHand.add(tholder);
-tholder.visible = self.currentWeapon === 'torch' && self.visible;
-self.torch = { holder: tholder, wrap: twrap };
-self.torchGlow = glow;
-console.log('[BrixFirstPerson] факел в руках готов (длина ' + TORCH.len + ' м)');
-};
-/* ✅ v0.4.41 С4 — своя сборка: модель НОРМАЛИЗУЕТСЯ к единичному
-боксу (самая большая сторона = 1) и центрируется, размер задаёт
-C4.len. Держится НЕ как топор: блок ставится ПО ЦЕНТРУ между
-кистями (placeC4 считает середину между ладонями каждый кадр) */
-this._attachC4 = function (cg) {
-if (self.c4) return;
-walkMat(cg);
-var box = new THREE.Box3().setFromObject(cg);
-var size = box.getSize(new THREE.Vector3());
-var mx = Math.max(size.x, size.y, size.z) || 1;
-cg.scale.setScalar(1 / mx);            // единичный бокс — len задаёт holder
-var c = box.getCenter(new THREE.Vector3()).multiplyScalar(1 / mx);
-cg.position.set(-c.x, -c.y, -c.z);     // центр блока в нуле обёртки
-var cwrap = new THREE.Group();
-cwrap.add(cg);
-var cholder = new THREE.Group();
-cholder.add(cwrap);
-B.RightHand.add(cholder);
-cholder.visible = self.currentWeapon === 'c4' && self.visible;
-self.c4 = { holder: cholder, wrap: cwrap, proto: cg };
-self._applyDesiredSkin();   // ✅ v0.4.58: скин С4 ждал модель
-console.log('[BrixFirstPerson] С4 в руках готов (ширина ' + C4.len + ' м)');
-};
-/* ✅ v0.4.49 ШПРИЦ — модель грузится ОТДЕЛЬНО (см. _load), но больше
-НИКАКОГО ретаргета и НИКАКОГО клипа модели (v0.4.46–0.4.48 — руки
-гигантские/«обрезаные», шприц улетал с кисти). Вместо этого скелетный
-меш шприца (MatSyringe) ЗАПЕКАЕТСЯ в статичную геометрию в позе покоя
-и разбивается на два меша: КОРПУС (ствол/игла/колпачок) и ПОРШЕНЬ
-(вершины, чья доминирующая кость — BOTON_044, красная кнопка). Оба
-меша кладутся в holder в ПРАВОЙ кисти и ездят вместе с рукой, а
-поршень при уколе съезжает по sy._press (см. placeSyringe). Числа
-оси сняты analyze_syringe2.js: игла на LOW-Z, кнопка на HIGH-Z */
-this._attachSyringe = function (res) {
-if (self.syringe || !res || !res.group) return;
-var root = res.group;
-root.updateMatrixWorld(true);          // кости в покое (анимация не играла)
-// 1) найти скелетный меш шприца по материалу MatSyringe
-var sm = null;
-root.traverse(function (o) {
-if (sm || !o.isSkinnedMesh) return;
-var mats = Array.isArray(o.material) ? o.material : [o.material];
-for (var i = 0; i < mats.length; i++)
-if (/syringe/i.test((mats[i] && mats[i].name) || '')) { sm = o; break; }
-});
-if (!sm || !sm.skeleton) {
-console.warn('[BrixFirstPerson] шприц: скелетный меш не найден — предмет без модели');
-return;
-}
-var skel = sm.skeleton;
-var botonIdx = -1;
-for (var bi = 0; bi < skel.bones.length; bi++)
-if (/boton/i.test(skel.bones[bi].name || '')) botonIdx = bi;
-// 2) запечь: скин = Σ w · (boneWorld · inverseBind) · v, в локале меш-ноды
-var meshInv = new THREE.Matrix4().copy(sm.matrixWorld).invert();
-var bm = [];
-for (var b2 = 0; b2 < skel.bones.length; b2++)
-bm.push(new THREE.Matrix4().multiplyMatrices(meshInv, skel.bones[b2].matrixWorld)
-.multiply(skel.boneInverses[b2]));
-var g0 = sm.geometry;
-var posA = g0.attributes.position;
-var siA = g0.attributes.skinIndex, swA = g0.attributes.skinWeight;
-var n = posA.count;
-var baked = new Float32Array(n * 3);
-var isPl = new Uint8Array(n);          // 1 — вершина поршня (BOTON)
-var vv = new THREE.Vector3(), tv = new THREE.Vector3(), bv = new THREE.Vector3();
-for (var i = 0; i < n; i++) {
-vv.fromBufferAttribute(posA, i);
-tv.set(0, 0, 0);
-var bestJ = 0, bestW = -1;
-for (var k = 0; k < 4; k++) {
-var w = swA.array[i * 4 + k];
-if (w > bestW) { bestW = w; bestJ = siA.array[i * 4 + k]; }
-if (w > 0.0001) {
-bv.copy(vv).applyMatrix4(bm[siA.array[i * 4 + k]]).multiplyScalar(w);
-tv.add(bv);
-}
-}
-baked[i * 3] = tv.x; baked[i * 3 + 1] = tv.y; baked[i * 3 + 2] = tv.z;
-if (bestJ === botonIdx) isPl[i] = 1;
-}
-// 3) разбить на корпус/поршень по треугольникам (кости 1-й вершины треуг.)
-var nA = g0.attributes.normal, uvA = g0.attributes.uv;
-function splitGeo(needPl) {
-var P = [], I = [], NN = [], UV = [];
-var pushV = function (vi) {
-I.push(P.length / 3);
-P.push(baked[vi * 3], baked[vi * 3 + 1], baked[vi * 3 + 2]);
-if (nA) NN.push(nA.array[vi * 3], nA.array[vi * 3 + 1], nA.array[vi * 3 + 2]);
-if (uvA) UV.push(uvA.array[vi * 2], uvA.array[vi * 2 + 1]);
-};
-var idxA = g0.index;
-if (idxA) {
-for (var t = 0; t + 2 < idxA.count; t += 3) {
-var v0 = idxA.array[t];
-if (!!isPl[v0] === needPl) { pushV(v0); pushV(idxA.array[t + 1]); pushV(idxA.array[t + 2]); }
-}
-} else {
-for (var t2 = 0; t2 + 2 < n; t2 += 3)
-if (!!isPl[t2] === needPl) { pushV(t2); pushV(t2 + 1); pushV(t2 + 2); }
-}
-var g2 = new THREE.BufferGeometry();
-g2.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-if (NN.length) g2.setAttribute('normal', new THREE.Float32BufferAttribute(NN, 3));
-if (UV.length) g2.setAttribute('uv', new THREE.Float32BufferAttribute(UV, 2));
-return g2;
-}
-var bodyGeo = splitGeo(false), plGeo = splitGeo(true);
-var body = new THREE.Mesh(bodyGeo, sm.material);
-var pl = plGeo && plGeo.attributes.position.count ? new THREE.Mesh(plGeo, sm.material) : null;
-[body, pl].forEach(function (m) {
-if (!m) return;
-m.castShadow = false; m.receiveShadow = false; m.frustumCulled = false;
-if (m.material) {
-m.material.side = THREE.DoubleSide;
-if (m.material.map) m.material.map.anisotropy = 8;
-}
-});
-// 4) нормализация в изолированной рамке (до привязки к кисти):
-//    игла (LOW-Z запечённого меша) → +Z предмета («от руки»),
-//    кончик иглы ставится на SYR2.tip от начала holder (центра ладони)
-var norm = new THREE.Group();
-norm.rotation.y = Math.PI;             // игла −Z модели → +Z
-norm.add(body);
-if (pl) norm.add(pl);
-var tmp = new THREE.Group();
-tmp.add(norm);
-tmp.updateMatrixWorld(true);
-var box = new THREE.Box3().setFromObject(body);
-if (pl) box.expandByPoint(new THREE.Box3().setFromObject(pl).min)
-.expandByPoint(new THREE.Box3().setFromObject(pl).max);
-var c1 = box.getCenter(new THREE.Vector3());
-/* ✅ фикс: кончик иглы = SYR2.tip от ладони (после поворота игла на
-box.max.z), а не хардкод по сырым координатам файла */
-norm.position.set(-c1.x, -c1.y, (SYR2.tip || 0.08) - box.max.z);
-var tipZ = (SYR2.tip || 0.08);   // кончик иглы от grip (+Z, для привязки укола)
-// 5) holder в правой кисти
-var holder = new THREE.Group();
-holder.add(norm);
-B.RightHand.add(holder);
-holder.visible = self.currentWeapon === 'syringe' && self.visible;
-self.syringe = { holder: holder, norm: norm, body: body, plunger: pl,
-tipZ: tipZ, _press: 0 };
-console.log('[BrixFirstPerson] шприц запечён в кисть (корпус ' +
-bodyGeo.attributes.position.count + ' в., поршень ' +
-(pl ? plGeo.attributes.position.count : 0) + ' в., игла +Z ' + tipZ.toFixed(3) + ' м)');
-};
-/* ✅ v0.4.6 ПЛАН СТРОИТЕЛЯ — процедурный синий ватман-свиток
-(как на референсе: голубой лист с белой сеткой-чертёжом,
-края скручены в рулоны). Правая рука держит снизу, левая
-подхватывает край — лист читается как чертёж */
-(function () {
-var tex = self._makePlanTexture();
-var g = new THREE.Group();
-var sheet = new THREE.Mesh(
-new THREE.BoxGeometry(0.42, 0.008, 0.3),
-new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0 }));
-sheet.rotation.x = -0.12;
-g.add(sheet);
-var rollGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.3, 10);
-var rollMat = new THREE.MeshStandardMaterial({ color: 0x8ba4b6, roughness: 0.92, metalness: 0 });
-var r1 = new THREE.Mesh(rollGeo, rollMat);
-r1.rotation.x = Math.PI / 2; r1.position.set(-0.21, 0.014, 0); g.add(r1);
-var r2 = new THREE.Mesh(rollGeo, rollMat);
-r2.rotation.x = Math.PI / 2; r2.position.set(0.21, 0.014, 0); g.add(r2);
-walkMat(g);
-var wrap = new THREE.Group();
-wrap.add(g);
-wrap.rotation.x = -0.55;          // лист наклонён к глазам — видна сетка
-var holder = new THREE.Group();
-holder.add(wrap);
-B.RightHand.add(holder);
-holder.visible = false;
-self.plan = { holder: holder, wrap: wrap };
-})();
-/* ✅ v0.4.6 РЕВОЛЬВЕР — своя сборка: fitGun сам находит ствол и рукоять
-(ствол → вперёд, рукоять → в ладонь), размер задаёт REV.len.
-Сборку вызывает конструктор после отдельной загрузки модели */
-this._attachRevolver = function (rvg) {
-if (self.revolver) return;
-walkMat(rvg);
-var wrap = new THREE.Group();
-wrap.add(rvg);
-var holder = new THREE.Group();
-holder.add(wrap);
-B.RightHand.add(holder);
-holder.visible = self.currentWeapon === 'revolver' && self.visible;
-self.revolver = { holder: holder, wrap: wrap, proto: rvg };
-self._refitRevolver();
-self._applyDesiredSkin();   // ✅ v0.4.58: скин ждал загрузки модели
-console.log('[BrixFirstPerson] револьвер в руках готов');
-};
-// пересборка подгонки (вызывается и «вживую», если меняли REV.flip / REV.upDown)
-this._refitRevolver = function () {
-if (!self.revolver) return;
-fitGun(self.revolver.proto, !!REV.flip, !!REV.upDown);
-self._revFlip = REV.flip;
-self._revUD = REV.upDown;
-};
-/* ✅ v0.4.19 ДРОБОВИК — сборка по образцу револьвера: fitGun сам находит
-ствол и рукоять, размер задаёт SGN.len. Модель тяжёлая метал-дерево —
-после walkMat возвращаем честный PBR (walkMat обнуляет metalness,
-а ствол и бандажи должны бликовать) */
-this._attachShotgun = function (sg) {
-if (self.shotgun) return;
-walkMat(sg);
-sg.traverse(function (o) {
-if (o.isMesh && o.material) {
-o.material.metalness = 1;
-o.material.roughness = 1;
-}
-});
-var wrap = new THREE.Group();
-wrap.add(sg);
-var holder = new THREE.Group();
-holder.add(wrap);
-B.RightHand.add(holder);
-holder.visible = self.currentWeapon === 'shotgun' && self.visible;
-self.shotgun = { holder: holder, wrap: wrap, proto: sg };
-self._refitShotgun();
-console.log('[BrixFirstPerson] дробовик в руках готов');
-};
-// пересборка подгонки (вызывается и «вживую», если меняли SGN.flip / SGN.upDown)
-this._refitShotgun = function () {
-if (!self.shotgun) return;
-fitGun(self.shotgun.proto, !!SGN.flip, !!SGN.upDown);
-self._sgFlip = SGN.flip;
-self._sgUD = SGN.upDown;
-};
-/* ✅ v0.4.21 КАЛАШ — сборка 1-в-1 из репозитория -glm: длина 0.85,
-материалы как в репозитории (metalness НЕ трогаем — там честный
-металл/дерево), holder в правой кисти; ориентацию/размер каждый
-кадр ставит placeRifle по кадру ладони (GRIP_AK).
-✅ v0.4.35: ТОМПСОН кладётся в ТОТ ЖЕ holder (см. _attachThompson) —
-держится тем же механизмом, что калаш */
-this._attachRifle = function (akg) {
-if (self.rifle && self.rifle.models && self.rifle.models.ak) return;
-var box = new THREE.Box3().setFromObject(akg);
-var size = box.getSize(new THREE.Vector3());
-var len = Math.max(size.x, size.y, size.z);
-if (len > 1) { akg.scale.multiplyScalar(RIFLE_CFGS.ak.len / len); akg.updateMatrixWorld(true); }
-var walkAK = function (o) {
-if (!o) return;
-if (o.isMesh) {
-o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
-var m = o.material;
-if (m) { m.side = THREE.DoubleSide; if (m.map) m.map.anisotropy = 8; }
-}
-if (o.children) for (var i = 0; i < o.children.length; i++) walkAK(o.children[i]);
-};
-walkAK(akg);
-akg.visible = false;
-if (!self.rifle) {
-var holder = new THREE.Group();
-holder.add(akg);
-B.RightHand.add(holder);
-holder.visible = false;
-self.rifle = { holder: holder, proto: akg, kind: 'ak', models: {} };
-} else {
-self.rifle.holder.add(akg);            // ✅ томпсон создал holder раньше
-}
-self.rifle.models.ak = akg;
-// если калаш выбран — показать (модель могла догрузиться позже setWeapon)
-self.rifle.holder.visible = self.visible &&
-(self.currentWeapon === 'rifle' || self.currentWeapon === 'smg');
-if (self.currentWeapon === 'rifle') self._setRifleModel('ak');
-console.log('[BrixFirstPerson] калаш в руках готов');
-/* ✅ v0.14.2 ручка затвора: цилиндр + основание справа на ресивере
-(координаты в ед. модели АК; настраивается вживую: BrixFirstPerson.AKB).
-Магазин больше не выделяется: перезарядка откатана к простой (v0.14.2) —
-у пользователя другой ak47.glb, эвристика по bbox у него не сходилась */
-var AK_BOLT = (function () {
-var bg = new THREE.Group();
-var bm = new THREE.MeshStandardMaterial({ color: 0x35363b, roughness: 0.42, metalness: 0.75 });
-var knob = new THREE.Mesh(new THREE.CylinderGeometry(8, 8, 15, 10), bm);
-knob.rotation.z = Math.PI / 2;               // торчит вправо (+x)
-knob.position.set(21, 62, 40);
-var stem = new THREE.Mesh(new THREE.BoxGeometry(16, 9, 24), bm);
-stem.position.set(9, 62, 40);
-bg.add(knob); bg.add(stem);
-bg.traverse(function (o) {
-if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false; }
-});
-akg.add(bg);
-return bg;
-})();
-self.rifle.bolt = AK_BOLT;
-self.rifle.boltZ0 = 0;                       // база ГРУППЫ: ручка стоит в детях (z=40 ед.);
-                                             // при перезарядке группа уходит в минус (назад)
-// ✅ v0.14.0: калаш выбран, пока руки грузились — показать ДОСТАВАНИЕМ
-if (self.currentWeapon === 'rifle' || self.currentWeapon === 'smg') {
-self._deployT = 0;
-try { if (window.BrixSfx && self.rifle.kind === 'ak') BrixSfx.play('akDeploy', { volume: 0.8, jitter: 0.02 }); } catch (eDep2) {}
-}
-};
-/* ✅ v0.4.35 ТОМПСОН — держится КАК КАЛАШ: модель нормализуется в
-прото-пространство калаша (ствол вдоль +Z, рукоять в (0,0,0),
-вверх +Y), после чего вся машина поз (placeRifle, ADS, левая
-рука на цевье) работает без изменений по конфигу RIFLE_CFGS.tp:
-tpProto — то, что крутит placeRifle (rotation.y = PI/2 как у АК);
-inner — постоянная нормализация: поворот ствола +X → +Z и сдвиг
-рукояти в ноль */
-this._attachThompson = function (tpg) {
-if (self.rifle && self.rifle.models && self.rifle.models.tp) return;
-var box = new THREE.Box3().setFromObject(tpg);
-var size = box.getSize(new THREE.Vector3());
-var len = Math.max(size.x, size.y, size.z);
-var k = TP_LEN / len;                        // масштаб модели (ед. → метры)
-var walkTP = function (o) {
-if (!o) return;
-if (o.isMesh) {
-o.castShadow = false; o.receiveShadow = false; o.frustumCulled = false;
-var m = o.material;
-if (m) { m.side = THREE.DoubleSide; if (m.map) m.map.anisotropy = 8; }
-}
-if (o.children) for (var i = 0; i < o.children.length; i++) walkTP(o.children[i]);
-};
-walkTP(tpg);
-// нормализация: поворот ствола (+X) → +Z и рукоять в (0,0,0).
-// ✅ МАСШТАБ — НА САМОМ tpProto (как у ak47.glb: масштаб на akg),
-// тогда прото-пространство томпсона — те же «сырые» единицы модели,
-// что и у калаша: ADS_TP/GRIP_TP_LEFT (yPref, zCenter...) работают
-// без пересчёта, как родные константы АК
-var inner = new THREE.Group();
-inner.rotation.y = -Math.PI / 2;             // +X → +Z (дуло вперёд)
-/* ✅ v0.4.38 ФИКС ХВАТА ТОМПСОНА: после Ry(−90°) точка (x,y,z) → (−z, y, x),
-значит рукоять (−60, 74, 107.5) переезжает в (−107.5, 74, −60) и для
-сдвига в (0,0,0) нужен position (+107.5, −74, +60) = (z, −y, −x).
-Раньше по Z ставился TP_GRIP_PT.x (=−60, ЗНАК ПЕРЕПУТАН) — рукоять
-НЕ попадала в ладонь: весь томпсон уезжал на 120 ед. модели (≈21 см)
-назад по пальцам, правая рука держала воздух у магазина, а левая
-тянулась ПЕРЕД дулом (цели цевья считаются в том же прото-
-пространстве). Один знак — и руки снова держат томик, как калаш. */
-inner.position.set(TP_GRIP_PT.z, -TP_GRIP_PT.y, -TP_GRIP_PT.x);
-inner.add(tpg);
-var tpProto = new THREE.Group();             // крутится placeRifle
-tpProto.scale.setScalar(k);                  // ✅ масштаб здесь (как у АК)
-tpProto.add(inner);
-tpProto.visible = false;
-if (!self.rifle) {
-var holder = new THREE.Group();
-holder.add(tpProto);
-B.RightHand.add(holder);
-holder.visible = false;
-self.rifle = { holder: holder, proto: tpProto, kind: 'tp', models: {} };
-} else {
-self.rifle.holder.add(tpProto);            // ✅ калаш создал holder раньше
-}
-self.rifle.models.tp = tpProto;
-self.rifle.holder.visible = self.visible &&
-(self.currentWeapon === 'rifle' || self.currentWeapon === 'smg');
-if (self.currentWeapon === 'smg') self._setRifleModel('tp');
-self._applyDesiredSkin();   // ✅ v0.4.58: скин томпсона ждал модель
-console.log('[BrixFirstPerson] томпсон в руках готов');
-};
-/* ✅ v0.4.35: переключение модели в «ружейном» holder (ak ↔ tp).
-Показывает выбранную прото-группу и прячет вторую */
-this._setRifleModel = function (kind) {
-var rf = self.rifle;
-if (!rf || !rf.models) return;
-var proto = rf.models[kind];
-if (!proto) return;                          // модель ещё грузится
-rf.kind = kind;
-rf.proto = proto;
-if (rf.models.ak) rf.models.ak.visible = kind === 'ak';
-if (rf.models.tp) rf.models.tp.visible = kind === 'tp';
-};
-this.handBone = B.RightHand;
-this._poseHelpers();
-this.loaded = true;
-// ✅ v0.4.5: восстанавливаем ТО ЖЕ оружие, что выбрал хотбар
-// (раньше setVisible(this.visible) всегда ставил 'axe' и перетирал
-// револьвер сразу после загрузки моделей)
-this.setWeapon(this.currentWeapon === 'none' ? null : this.currentWeapon);
-// ✅ v0.4.58: если скинутый предмет выбрали, пока модели грузились —
-// накладываем обёртку сейчас (револьвер/томпсон/С4 могли догрузиться)
-this._applyDesiredSkin();
-// для хотбара: топор считается выбранным, если setVisible(true)
-};
-/* ---------- помощники поз (setWQ / IK / кисти / пальцы) ---------- */
+
+/* ---------- помощники поз ---------- */
 FirstPersonPlayer.prototype._poseHelpers = function () {
-var self = this;
-var B = this.bones, rest = this.rest;
-var wp = function (b) { return b.getWorldPosition(new THREE.Vector3()); };
-this.setWQ = function (b, q) {
-var pq = b.parent.getWorldQuaternion(new THREE.Quaternion());
-b.quaternion.copy(pq.invert().multiply(q));
-b.updateMatrixWorld(true);
+  var self = this;
+  var B = this.bones, rest = this.rest;
+  var wp = function (b) { return b.getWorldPosition(new THREE.Vector3()); };
+
+  this.setWQ = function (b, q) {
+    var pq = b.parent.getWorldQuaternion(new THREE.Quaternion());
+    b.quaternion.copy(pq.invert().multiply(q));
+    b.updateMatrixWorld(true);
+  };
+  this.rotW = function (b, ax, ang) {
+    self.setWQ(b, new THREE.Quaternion().setFromAxisAngle(ax, ang).multiply(b.getWorldQuaternion(new THREE.Quaternion())));
+  };
+  this.aimW = function (b, from, to) {
+    self.setWQ(b, new THREE.Quaternion().setFromUnitVectors(from, to).multiply(b.getWorldQuaternion(new THREE.Quaternion())));
+  };
+  /* IK с жёстким ограничением длины, чтобы руки никогда не растягивались */
+  this.ik = function (arm, fore, hand, target, pole) {
+    var S = wp(arm), E = wp(fore), W = wp(hand);
+    var l1 = E.distanceTo(S), l2 = W.distanceTo(E);
+    var maxReach = Math.max(0.05, (l1 + l2) * 0.94);
+    var minReach = Math.abs(l1 - l2) + 0.02;
+    var d = target.clone().sub(S);
+    var dist = Math.min(d.length(), maxReach);
+    dist = Math.max(dist, minReach);
+    if (d.lengthSq() > 1e-8) d.normalize();
+    else d.set(0, 0, 1);
+    var x = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+    var h = Math.sqrt(Math.max(l1 * l1 - x * x, 0));
+    var p = pole.clone().addScaledVector(d, -pole.dot(d));
+    if (p.lengthSq() > 1e-8) p.normalize();
+    else p.set(0, -1, 0);
+    var En = S.clone().addScaledVector(d, x).addScaledVector(p, h);
+    var v1 = E.clone().sub(S);
+    var v1n = En.clone().sub(S);
+    if (v1.lengthSq() > 1e-8 && v1n.lengthSq() > 1e-8) {
+      self.aimW(arm, v1.normalize(), v1n.normalize());
+    }
+    var E2 = wp(fore), W2 = wp(hand), T2 = S.clone().addScaledVector(d, dist);
+    var v2 = W2.clone().sub(E2);
+    var v2n = T2.clone().sub(E2);
+    if (v2.lengthSq() > 1e-8 && v2n.lengthSq() > 1e-8) {
+      self.aimW(fore, v2.normalize(), v2n.normalize());
+    }
+  };
+  this.orientHand = function (side, f2, a2) {
+    var H = self.HF[side];
+    var m0 = new THREE.Matrix4().makeBasis(H.f, H.a, H.c);
+    var m1 = new THREE.Matrix4().makeBasis(f2, a2, new THREE.Vector3().crossVectors(f2, a2));
+    var qm = new THREE.Quaternion().setFromRotationMatrix(m1.multiply(m0.clone().transpose()));
+    self.setWQ(self.bones[side + 'Hand'], qm.multiply(H.wq));
+  };
+  var q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion();
+  this.fingers = function (side, curl, thumb, idxRelax) {
+    var g = self.SG[side];
+    var idxK = 1 - (idxRelax || 0);
+    ['Index', 'Middle', 'Ring', 'Pinky'].forEach(function (F, fi) {
+      [70, 80, 55].forEach(function (deg, n) {
+        var k = side + 'Hand' + F + (n + 1);
+        var mult = [idxK, 1.05, 1.1, 1.15][fi];
+        self.bones[k].quaternion.copy(rest[k].q)
+          .multiply(q1.setFromAxisAngle(self.AXC[k], g.curl * deg * D * curl * mult));
+      });
+    });
+    [[35, 22], [30, 8], [30, 4]].forEach(function (pair, n) {
+      var k = side + 'HandThumb' + (n + 1);
+      self.bones[k].quaternion.copy(rest[k].q)
+        .multiply(q1.setFromAxisAngle(self.AXF[k], g.tf * pair[0] * D * thumb))
+        .multiply(q2.setFromAxisAngle(self.AXN[k], g.tn * pair[1] * D * thumb));
+    });
+  };
+  this.reach = function (s) {
+    var a = wp(self.bones[s + 'Arm']), e = wp(self.bones[s + 'ForeArm']);
+    return a.distanceTo(e) + e.distanceTo(wp(self.bones[s + 'Hand']));
+  };
+
+  var placeLikeAxe = function (roll, holder, weapon, grip) {
+    var H = self.HF.Right;
+    var gx = grip.sX, gp = grip.sP, G = grip.sG, S = grip.sS;
+    var pos = H.h0.clone()
+      .addScaledVector(H.f, H.palmLen * gx)
+      .addScaledVector(H.n, gp)
+      .applyMatrix4(H.inv);
+    holder.position.copy(pos);
+    var fl = H.f.clone().applyQuaternion(H.wq.clone().invert());
+    var al = H.a.clone().applyQuaternion(H.wq.clone().invert());
+    var cl = new THREE.Vector3().crossVectors(fl, al);
+    var qb = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(fl, al, cl));
+    holder.quaternion.copy(qb)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (roll + grip.sR) * D));
+    holder.scale.setScalar(S / H.ws);
+    weapon.position.set(0, -G, 0);
+    if (grip.tilt) weapon.rotation.z = grip.tilt * D;
+  };
+
+  this.placeAxe = function (roll) { placeLikeAxe(roll, self.axe.holder, self.axe.wrap, GRIP); };
+  this.placeStonePick = function (roll) { placeLikeAxe(roll, self.stonePick.holder, self.stonePick.wrap, GRIP_SPICK); };
+  this.placeIronPick = function (roll) { placeLikeAxe(roll, self.ironPick.holder, self.ironPick.wrap, GRIP_PICKAXE); };
+  this.placeIronAxe = function (roll) { placeLikeAxe(roll, self.ironAxe.holder, self.ironAxe.wrap, GRIP_IRONAXE); };
+  this.placeHammer = function (roll) {
+    if (!self.hammer) return;
+    placeLikeAxe(roll, self.hammer.holder, self.hammer.wrap, GRIP_MACE);
+  };
+  this.placeTorch = function (roll) {
+    if (!self.torch) return;
+    placeLikeAxe(roll, self.torch.holder, self.torch.wrap, GRIP_TORCH);
+  };
+  this.placePlan = function (roll) {
+    if (self.plan) placeLikeAxe(roll, self.plan.holder, self.plan.wrap, GRIP);
+  };
+
+  this.placeC4 = function () {
+    var c4 = self.c4;
+    if (!c4) return;
+    var hb = self.bones.RightHand;
+    var pr = self.bones.RightHand.getWorldPosition(new THREE.Vector3());
+    var pl = self.bones.LeftHand.getWorldPosition(new THREE.Vector3());
+    var mid = pr.clone().add(pl).multiplyScalar(0.5)
+      .addScaledVector(self.camFrame.u, C4.oy || 0)
+      .addScaledVector(self.camFrame.r, C4.ox || 0)
+      .addScaledVector(self.camFrame.f, C4.oz || 0);
+    var cf = self.camFrame.f, cu = self.camFrame.u, cr = self.camFrame.r;
+    var bf = cf.clone().multiplyScalar(Math.cos((C4.pitch || 0) * D))
+      .addScaledVector(cu, Math.sin((C4.pitch || 0) * D)).normalize();
+    var bu = cu.clone();
+    if (C4.yaw || C4.roll) {
+      var qe = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler((C4.pitch || 0) * D, (C4.yaw || 0) * D, (C4.roll || 0) * D, 'YXZ'));
+      bf.applyQuaternion(qe); bu.applyQuaternion(qe);
+    }
+    var br = new THREE.Vector3().crossVectors(bf, bu).normalize();
+    bu = new THREE.Vector3().crossVectors(br, bf).normalize();
+    var qW = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(br, bu, bf.clone().negate()));
+    var hs = new THREE.Vector3().setFromMatrixScale(hb.matrixWorld).x || 1;
+    c4.holder.scale.setScalar(C4.len / hs);
+    var inv = hb.getWorldQuaternion(new THREE.Quaternion()).invert();
+    c4.holder.quaternion.copy(inv.multiply(qW));
+    var invM = hb.matrixWorld.clone().invert();
+    c4.holder.position.copy(mid.applyMatrix4(invM));
+    c4.wrap.rotation.set(0, 0, 0);
+    c4.wrap.position.set(0, 0, 0);
+  };
+
+  this.placeDrill = function () {
+    var dr = self.drill;
+    if (!dr) return;
+    var cf = self.camFrame;
+    if (!cf) return;
+    var want = self._drillOn ? 1 : 0;
+    self._drillPushW = (self._drillPushW || 0) + (want - (self._drillPushW || 0)) * 0.25;
+    if (self._drillPushW < 0.002) self._drillPushW = 0;
+    var pushK = self._drillPushW;
+
+    var idleVib = 0.0004;
+    var s = (DRILL.shake === undefined ? 0.85 : DRILL.shake) * pushK;
+    var amp = idleVib + 0.0045 * s;
+    var t = self._clock || 0;
+    var jx = (Math.sin(t * 53.0) * 0.6 + (Math.random() * 2 - 1) * 0.4) * amp;
+    var jy = (Math.cos(t * 61.0) * 0.6 + (Math.random() * 2 - 1) * 0.4) * amp;
+    var jz = (Math.sin(t * 47.0 + 1.2) * 0.6 + (Math.random() * 2 - 1) * 0.4) * (amp * 0.75);
+
+    var ox = (DRILL.ox !== undefined ? DRILL.ox : 0.16) + jx;
+    var oy = (DRILL.oy !== undefined ? DRILL.oy : -0.24) + jy;
+    var oz = (DRILL.oz !== undefined ? DRILL.oz : 0.54) + (DRILL.push || 0.14) * pushK + jz;
+
+    dr.holder.position.set(
+      cf.pos.x + cf.r.x * ox + cf.u.x * oy + cf.f.x * oz,
+      cf.pos.y + cf.r.y * ox + cf.u.y * oy + cf.f.y * oz,
+      cf.pos.z + cf.r.z * ox + cf.u.z * oy + cf.f.z * oz
+    );
+
+    var rotAmp = (0.12 + 2.2 * s) * D;
+    dr.holder.rotation.set(
+      (Math.random() * 2 - 1) * rotAmp * 0.3,
+      (Math.random() * 2 - 1) * rotAmp * 0.3,
+      (DRILL.roll !== undefined ? DRILL.roll : 0) * D + (Math.random() * 2 - 1) * rotAmp
+    );
+
+    dr.holder.updateMatrixWorld(true);
+    var hq = dr.holder.getWorldQuaternion(new THREE.Quaternion());
+    var g = {};
+    if (dr.grips && dr.grips.r) g.r = dr.holder.localToWorld(dr.grips.r.clone());
+    if (dr.grips && dr.grips.l) g.l = dr.holder.localToWorld(dr.grips.l.clone());
+    g.axis = (dr.axisLocal || new THREE.Vector3(0, 0, 1)).clone()
+      .applyQuaternion(hq).normalize();
+    self._drillGrips = g;
+  };
+
+  FirstPersonPlayer.prototype.setDrilling = function (on) {
+    this._drillOn = !!on;
+  };
+
+  this.placeSyringe = function () {
+    var sy = self.syringe;
+    if (!sy) return;
+    var H = self.HF.Right;
+    var pos = H.h0.clone()
+      .addScaledVector(H.f, H.palmLen * SYR2.gx)
+      .addScaledVector(H.n, SYR2.gn)
+      .applyMatrix4(H.inv);
+    sy.holder.position.copy(pos);
+    var fl = H.f.clone().applyQuaternion(H.wq.clone().invert());
+    var al = H.a.clone().applyQuaternion(H.wq.clone().invert());
+    var xl = new THREE.Vector3().crossVectors(al, fl).normalize();
+    var qb = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(xl, al, fl));
+    qb.multiply(new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(0, 0, 1), (SYR2.roll || 0) * D));
+    sy.holder.quaternion.copy(qb);
+    sy.holder.scale.setScalar((SYR2.scale || 1) / (H.ws || 1));
+    if (sy.plunger) sy.plunger.position.z = -(sy._press || 0) * (SYR2.press || 0.035);
+  };
+
+  this.placeRevolver = function () {
+    var rv = self.revolver;
+    if (!rv) return;
+    if (self._revFlip !== REV.flip || self._revUD !== REV.upDown) self._refitRevolver();
+    var H = self.HF.Right, hb = self.bones.RightHand;
+    var pos = H.h0.clone()
+      .addScaledVector(H.f, H.palmLen * REV.palm)
+      .addScaledVector(H.n, REV.palmN)
+      .applyMatrix4(H.inv);
+    rv.holder.position.copy(pos);
+    var hs = new THREE.Vector3().setFromMatrixScale(hb.matrixWorld).x || 1;
+    rv.holder.scale.setScalar(REV.len / hs);
+    var gf = self._gunF || self.FW, ga = self._gunA || self.UP;
+    var gcr = new THREE.Vector3().crossVectors(gf, ga);
+    var qg = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(gf, ga, gcr));
+    var runW = self._swingType ? 0 : (self._runW || 0);
+    var pitch = (REV.pitch + 40 * runW) * (1 - (self._aimBlend || 0));
+    var yawR = REV.yaw - 22 * runW;
+    qg.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(REV.roll * D, yawR * D, pitch * D, 'XYZ')));
+    var hq = hb.getWorldQuaternion(new THREE.Quaternion()).invert();
+    rv.holder.quaternion.copy(hq.multiply(qg));
+    rv.wrap.rotation.set(0, 0, 0);
+    rv.wrap.position.set(REV.ox, REV.oy, REV.oz);
+  };
+
+  this.placeShotgun = function () {
+    var sg = self.shotgun;
+    if (!sg) return;
+    if (self._sgFlip !== SGN.flip || self._sgUD !== SGN.upDown) self._refitShotgun();
+    var H = self.HF.Right, hb = self.bones.RightHand;
+    var pos = H.h0.clone()
+      .addScaledVector(H.f, H.palmLen * SGN.palm)
+      .addScaledVector(H.n, SGN.palmN)
+      .applyMatrix4(H.inv);
+    sg.holder.position.copy(pos);
+    var hs = new THREE.Vector3().setFromMatrixScale(hb.matrixWorld).x || 1;
+    sg.holder.scale.setScalar(SGN.len / hs);
+    var gf = self._gunF || self.FW, ga = self._gunA || self.UP;
+    var gcr = new THREE.Vector3().crossVectors(gf, ga);
+    var qg = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(gf, ga, gcr));
+    var runW = self._swingType ? 0 : (self._runW || 0);
+    var pitch = (SGN.pitch + 34 * runW) * (1 - (self._aimBlend || 0));
+    var yawS = SGN.yaw - 18 * runW;
+    qg.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(SGN.roll * D, yawS * D, pitch * D, 'XYZ')));
+    var hq = hb.getWorldQuaternion(new THREE.Quaternion()).invert();
+    sg.holder.quaternion.copy(hq.multiply(qg));
+    sg.wrap.rotation.set(0, 0, 0);
+    sg.wrap.position.set(SGN.ox, SGN.oy, SGN.oz);
+  };
+
+  this.placeRifle = function () {
+    var rf = self.rifle;
+    if (!rf) return;
+    var G = RIFLE_CFGS[rf.kind || 'ak'].grip;
+    var H = self.HF.Right;
+    var pos = H.h0.clone()
+      .addScaledVector(H.f, H.palmLen * G.sX)
+      .addScaledVector(H.n, G.sP)
+      .applyMatrix4(H.inv);
+    rf.holder.position.copy(pos);
+    var fl = H.f.clone().applyQuaternion(H.wq.clone().invert());
+    var al = H.a.clone().applyQuaternion(H.wq.clone().invert());
+    var cl = new THREE.Vector3().crossVectors(fl, al);
+    var qb = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(fl, al, cl));
+    rf.holder.quaternion.copy(qb).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), G.sR * D));
+    var adsS = 1 + ((RIFLE_CFGS[rf.kind || 'ak'].ads.adsScale || 1) - 1) * Math.min(1, self._ads || 0);
+    rf.holder.scale.setScalar(G.sS / (H.ws || 1) * adsS);
+    rf.proto.position.set(0, 0, 0);
+    rf.proto.rotation.set(0, Math.PI / 2, 0);
+  };
+
+  this.gunFrame = function (yaw, pitch, roll) {
+    var c = self.camFrame;
+    var q = new THREE.Quaternion().setFromAxisAngle(c.u, -yaw * D)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(c.r, pitch * D));
+    var f = c.f.clone().applyQuaternion(q);
+    var u = c.u.clone().applyQuaternion(q);
+    u.applyQuaternion(new THREE.Quaternion().setFromAxisAngle(f, roll * D));
+    return { f: f, a: u };
+  };
+
+  var _mzBox = new THREE.Box3(), _mzC = new THREE.Vector3(), _p = new THREE.Vector3();
+  var _qInv = new THREE.Quaternion(), _v3 = new THREE.Vector3();
+  this.muzzleWorld = function (out) {
+    var obj = null;
+    if (self.rifle && self.rifle.holder.visible) obj = self.rifle.proto;
+    else if (self.revolver && self.revolver.holder.visible) obj = self.revolver.proto;
+    else if (self.shotgun && self.shotgun.holder.visible) obj = self.shotgun.proto;
+    if (!obj) return null;
+    var f = self._gunF || self.FW;
+    obj.updateMatrixWorld(true);
+    _mzBox.setFromObject(obj);
+    _mzBox.getCenter(_mzC);
+    var mn = _mzBox.min, mx = _mzBox.max, best = null, bd = -Infinity;
+    for (var i = 0; i < 8; i++) {
+      _p.set(i & 1 ? mx.x : mn.x, i & 2 ? mx.y : mn.y, i & 4 ? mx.z : mn.z);
+      var d = _p.clone().sub(_mzC).dot(f);
+      if (d > bd) { bd = d; best = _p.clone(); }
+    }
+    out.copy(best).addScaledVector(f, -bd * 0.10);
+    out.sub(self.camFrame.pos);
+    _qInv.copy(self.handsCamera.quaternion).invert();
+    out.applyQuaternion(_qInv).applyQuaternion(self.camera.quaternion);
+    out.add(_v3.copy(self.camera.position));
+    return out;
+  };
+
+  this.rifleLeftTarget = function (LL, SL) {
+    var B = self.bones;
+    var cfg = RIFLE_CFGS[self.rifle.kind || 'ak'];
+    var G = cfg.left, HALF_H = cfg.halfH, HALF_W = cfg.halfW;
+    var adsK = Math.min(1, self._ads || 0), AG = G.ads;
+    var yPref = AG ? G.yPref + (AG.yPref - G.yPref) * adsK : G.yPref;
+    var yRear = AG ? G.yRear + (AG.yRear - G.yRear) * adsK : G.yRear;
+    var zC = AG ? G.zCenter + (AG.zCenter - G.zCenter) * adsK : G.zCenter;
+    var obj = self.rifle.proto, objW = obj.matrixWorld;
+    var fwd = new THREE.Vector3(0, 0, 1).transformDirection(objW);
+    var up = new THREE.Vector3(0, 1, 0).transformDirection(objW);
+    var right = new THREE.Vector3().crossVectors(fwd, up).normalize();
+    var unit = new THREE.Vector3().setFromMatrixScale(objW).x;
+    var palmLenW = wp(B.LeftHand).distanceTo(wp(B.LeftHandMiddle1));
+    var pd = up.clone().addScaledVector(right, G.palmTilt).normalize();
+    var fa = G.fingerAng * D;
+    var f2 = fwd.clone().multiplyScalar(Math.cos(fa)).addScaledVector(right, Math.sin(fa));
+    f2.addScaledVector(pd, -f2.dot(pd)).normalize();
+    var c2 = pd.clone().multiplyScalar(-self.SG.Left.curl);
+    var a2 = new THREE.Vector3().crossVectors(c2, f2).normalize();
+    var halfExt = (Math.abs(pd.dot(up)) * HALF_H + Math.abs(pd.dot(right)) * HALF_W) * unit;
+    var dist = halfExt + G.palmThick * palmLenW;
+    var reachMax = LL * 0.94;
+    var t0 = yPref, t1 = yRear, W = null, bestW = null, bestD = Infinity, N = 12;
+    for (var i = 0; i < N; i++) {
+      var t = t0 + (t1 - t0) * (i / (N - 1));
+      var gc = obj.localToWorld(new THREE.Vector3(0, zC, -t));
+      var w = gc.addScaledVector(pd, -dist).addScaledVector(f2, -G.palmFrac * palmLenW);
+      var d = w.distanceTo(SL);
+      if (d < bestD) { bestD = d; bestW = w; }
+      if (d <= reachMax) { W = w; break; }
+    }
+    return { W: W || bestW, f2: f2, a2: a2, shortfall: W ? 0 : (bestD - reachMax) };
+  };
+
+  this.poseLeftHandRifle = function (LL, SL, pole) {
+    var G = RIFLE_CFGS[self.rifle.kind || 'ak'].left, H = self.HF.Left;
+    var T = self.rifleLeftTarget(LL, SL);
+    self.ik(self.bones.LeftArm, self.bones.LeftForeArm, self.bones.LeftHand, T.W, pole);
+    var e = wp(self.bones.LeftHand).sub(wp(self.bones.LeftForeArm)).normalize();
+    var R = self.bones.LeftHand.getWorldQuaternion(new THREE.Quaternion()).multiply(H.wq.clone().invert());
+    var aCur = H.a.clone().applyQuaternion(R);
+    aCur.addScaledVector(e, -aCur.dot(e));
+    var aTgt = T.a2.clone().addScaledVector(e, -T.a2.dot(e));
+    if (aCur.lengthSq() > 1e-6 && aTgt.lengthSq() > 1e-6) {
+      aCur.normalize(); aTgt.normalize();
+      var ang = Math.atan2(e.dot(new THREE.Vector3().crossVectors(aCur, aTgt)), aCur.dot(aTgt));
+      self.rotW(self.bones.LeftForeArm, e, ang * G.twistShare);
+    }
+    self.orientHand('Left', T.f2, T.a2);
+    self.fingers('Left', G.curl, G.thumb);
+  };
+
+  (function () {
+    var cf = HANDS_CAM_TARGET.clone().sub(HANDS_CAM_POS).normalize();
+    var cr = new THREE.Vector3().crossVectors(cf, new THREE.Vector3(0, 1, 0)).normalize();
+    var cu = new THREE.Vector3().crossVectors(cr, cf).normalize();
+    self.camFrame = { pos: HANDS_CAM_POS.clone(), f: cf, u: cu, r: cr };
+  })();
+
+  /* ---------- применение позы к ригу ---------- */
+  this.pose = function (p, fp) {
+    var B = self.bones, rest = self.rest;
+    var UP = self.UP, RT = self.RT, FW = self.FW, LF = self.LF;
+    var wpp = function (b) { return b.getWorldPosition(new THREE.Vector3()); };
+
+    for (var k in B) {
+      B[k].quaternion.copy(rest[k].q);
+      B[k].scale.copy(rest[k].s);
+      B[k].position.copy(rest[k].p);
+    }
+    if (fp) {
+      B.LeftArm.scale.multiplyScalar(ARMS_SCALE);
+      B.RightArm.scale.multiplyScalar(ARMS_SCALE);
+    }
+
+    var sx = (p.sx || 0) + (self._genSwayY || 0) * 1.4;
+    var sy = (p.sy || 0) + (self._genSwayP || 0) * 1.2;
+
+    self.model.position.y = 0;
+    self.model.updateMatrixWorld(true);
+    self.rotW(B.Hips, UP, (p.hy || 0) * D);
+    ['Spine', 'Spine1', 'Spine2'].forEach(function (k) {
+      self.rotW(B[k], UP, sy * D / 3);
+      self.rotW(B[k], LF, sx * D / 3);
+    });
+    self.rotW(B.Head, LF, (p.hx || 0) * D);
+    [['Left', p.ltx, p.ltk], ['Right', p.rtx, p.rtk]].forEach(function (pair) {
+      var s = pair[0], tx = pair[1] || 0, tk = pair[2] || 0;
+      self.rotW(B[s + 'UpLeg'], LF, -tx * D);
+      self.rotW(B[s + 'Leg'], LF, tk * D);
+      self.rotW(B[s + 'Foot'], LF, (tx - tk) * D);
+    });
+    self.model.updateMatrixWorld(true);
+    self.model.position.y = self.REST_ANKLE - Math.min(wpp(B.LeftFoot).y, wpp(B.RightFoot).y);
+    self.model.updateMatrixWorld(true);
+
+    var qT = B.Spine2.getWorldQuaternion(new THREE.Quaternion()).multiply(rest.Spine2.wq.clone().invert());
+    var Ut = UP.clone().applyQuaternion(qT);
+    var Ft = FW.clone().applyQuaternion(qT);
+    var Rt = RT.clone().applyQuaternion(qT);
+    var tgt = function (S, L, x, y, z) {
+      return S.clone().addScaledVector(Rt, x * L).addScaledVector(Ut, y * L).addScaledVector(Ft, z * L);
+    };
+    var LR = self.reach('Right'), SR = wpp(B.RightArm);
+    var LL = self.reach('Left'), SL = wpp(B.LeftArm);
+    var rightPole = Ut.clone().multiplyScalar(-1).addScaledVector(Rt, 0.5).addScaledVector(Ft, -0.3);
+    var leftPole  = Ut.clone().multiplyScalar(-1).addScaledVector(Rt, -0.5).addScaledVector(Ft, -0.3);
+
+    var rkOff = null;
+    if ((self.currentWeapon === 'rifle' || self.currentWeapon === 'smg') &&
+        self.rifle && self.camFrame) {
+      rkOff = new THREE.Vector3()
+        .addScaledVector(self.camFrame.r, p.ox || 0)
+        .addScaledVector(self.camFrame.u, p.oy || 0)
+        .addScaledVector(self.camFrame.f, p.oz || 0);
+    }
+    var rTgt = tgt(SR, LR, p.rx, p.ry, p.rz);
+    if (rkOff) rTgt.add(rkOff);
+    self.ik(B.RightArm, B.RightForeArm, B.RightHand, rTgt, rightPole);
+
+    var ph = (p.rphi || 0) * D;
+    var a2 = Ut.clone().multiplyScalar(Math.cos(ph)).addScaledVector(Ft, Math.sin(ph))
+      .applyAxisAngle(Ut, (p.ryaw || 0) * D).normalize();
+    var fd = wpp(B.RightHand).clone().sub(wpp(B.RightForeArm)).normalize();
+    var pr = fd.clone().addScaledVector(a2, -fd.dot(a2));
+    var ln = pr.length(); pr.normalize();
+    var gg = new THREE.Vector3().crossVectors(a2, Rt).normalize();
+    if (gg.dot(pr) < 0) gg.negate();
+    var w = Math.min(1, Math.max(0, (ln - 0.35) / 0.35));
+    var f2 = pr.multiplyScalar(w).addScaledVector(gg, 1 - w).normalize();
+    self.orientHand('Right', f2, a2);
+    self._gunF = gg.clone();
+    self._gunA = a2.clone();
+    self.fingers('Right', p.curl, p.thumb);
+
+    // --- ШПРИЦ: две руки, правая держит шприц, левая подставляется и шприц вбивается в неё ---
+    if (self.currentWeapon === 'syringe' && self.syringe) {
+      var sy = self.syringe;
+      var SYD = (CL.syringe && CL.syringe.dur) || 3.4;
+      var playing = self._swingType === 'syringe';
+      var prog = playing ? Math.min(1, Math.max(0, self._animTime / SYD)) : 0;
+      var smq = function (u) { u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u); };
+
+      /* Нажатие поршня во время введённой иглы */
+      var prS = 0;
+      if (playing) {
+        if (prog >= 0.48 && prog < 0.66) prS = smq((prog - 0.48) / 0.18);
+        else if (prog >= 0.66 && prog < 0.84) prS = 1 - smq((prog - 0.66) / 0.18);
+      }
+      sy._press = prS;
+
+      /* Плавный подвод левой руки и шприца к точке укола */
+      var presW = 0;
+      if (playing) {
+        if (prog < 0.18) presW = smq(prog / 0.18);
+        else if (prog < 0.80) presW = 1;
+        else if (prog < 0.98) presW = 1 - smq((prog - 0.80) / 0.18);
+      }
+      sy._lookW = playing ? presW * 0.65 : 0;
+
+      /* Левая рука: обе руки видны в кадре, левая поднимает предплечье/кисть навстречу уколу */
+      var lStart = tgt(SL, LL, -0.14, 0.04, 0.54);
+      var lMeet  = tgt(SL, LL, -0.12, 0.16, 0.62);
+      var lTgt = lStart.clone().lerp(lMeet, presW);
+      self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand, lTgt, leftPole);
+
+      var fLr = wpp(B.LeftHand).clone().sub(wpp(B.LeftForeArm)).normalize();
+      var aLr = Ut.clone();
+      aLr.addScaledVector(fLr, -aLr.dot(fLr)).normalize();
+      var fLp = Rt.clone().multiplyScalar(0.86).addScaledVector(Ft, -0.45).normalize();
+      var aLp = Ut.clone().cross(fLp).normalize();
+      var fLm = fLr.clone().lerp(fLp, presW).normalize();
+      var aLm = aLr.clone().lerp(aLp, presW).normalize();
+      self.orientHand('Left', fLm, aLm);
+      self.fingers('Left', p.lcurl, 0.35);
+      self.model.updateMatrixWorld(true);
+
+      /* Правая рука держит шприц остриём к левой руке */
+      var fHold = Ft.clone().multiplyScalar(0.88).addScaledVector(Ut, 0.25)
+        .addScaledVector(Rt, -0.25).normalize();
+      var fDrive = Ft.clone().multiplyScalar(0.68).addScaledVector(Ut, -0.38)
+        .addScaledVector(Rt, -0.62).normalize();
+      var f2s = fHold.clone().lerp(fDrive, presW * 0.9).normalize();
+      var aT = Ut.clone();
+      aT.addScaledVector(f2s, -aT.dot(f2s)).normalize();
+      self.orientHand('Right', f2s, aT);
+      self.fingers('Right', p.curl, p.thumb);
+      self.placeSyringe();
+      self.model.updateMatrixWorld(true);
+
+      if (presW > 0.35) {
+        var site = wpp(B.LeftForeArm).clone().lerp(wpp(B.LeftHand), SYR2.siteFrac)
+          .addScaledVector(Ut, SYR2.siteUp);
+        var pen = -SYR2.hover;
+        if (prog >= 0.32 && prog < 0.48) {
+          pen = -SYR2.hover + (SYR2.pen + SYR2.hover) * smq((prog - 0.32) / 0.16);
+        } else if (prog >= 0.48 && prog < 0.72) {
+          pen = SYR2.pen;
+        } else if (prog >= 0.72) {
+          pen = SYR2.pen + (-SYR2.hover - SYR2.pen) * smq((prog - 0.72) / 0.14);
+        }
+        var tipW = sy.holder.localToWorld(new THREE.Vector3(0, 0, sy.tipZ));
+        var des = site.clone().addScaledVector(f2s, pen);
+        var wr2 = wpp(B.RightHand).clone().add(des.sub(tipW));
+        self.ik(B.RightArm, B.RightForeArm, B.RightHand, wr2, rightPole);
+        self.orientHand('Right', f2s, aT);
+        self.fingers('Right', p.curl, p.thumb);
+        self.placeSyringe();
+      }
+      self.model.updateMatrixWorld(true);
+      return;
+    }
+
+    // --- БУР: левая рука держит спереди как цевьё, правая — заднюю часть, без растяжения ---
+    if (self.currentWeapon === 'drill' && self.drill) {
+      self.ik(B.RightArm, B.RightForeArm, B.RightHand,
+        tgt(SR, LR, p.rx, p.ry, p.rz), rightPole);
+      self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand,
+        tgt(SL, LL, p.lx, p.ly, p.lz), leftPole);
+      self.model.updateMatrixWorld(true);
+      self.placeDrill();
+      self.model.updateMatrixWorld(true);
+
+      var gD = self._drillGrips;
+      if (gD && gD.axis && (gD.r || gD.l)) {
+        var axD = gD.axis;
+        var palmLenR = wpp(B.RightHand).distanceTo(wpp(B.RightHandMiddle1)) || 0.08;
+        var palmLenL = wpp(B.LeftHand).distanceTo(wpp(B.LeftHandMiddle1)) || 0.08;
+        var wrB = (DRILL.wrK === undefined ? 0.35 : DRILL.wrK);
+        var ptD = (DRILL.palmTilt === undefined ? 0.04 : DRILL.palmTilt);
+        var pdD = Ut.clone().multiplyScalar(-1).addScaledVector(axD, ptD).normalize();
+        var liftD = (DRILL.lift === undefined ? 0.008 : DRILL.lift);
+        var liftDirD = pdD.clone().negate();
+
+        if (gD.r) {
+          var f2R = axD.clone();
+          var c2R = pdD.clone().multiplyScalar(-self.SG.Right.curl);
+          var a2R = new THREE.Vector3().crossVectors(c2R, f2R).normalize();
+          var wrR = gD.r.clone()
+            .addScaledVector(axD, -palmLenR * wrB)
+            .addScaledVector(liftDirD, liftD);
+          self.ik(B.RightArm, B.RightForeArm, B.RightHand, wrR, rightPole);
+          self.orientHand('Right', f2R, a2R);
+          self.fingers('Right',
+            DRILL.rcurl !== undefined ? DRILL.rcurl : 0.90,
+            DRILL.rthumb !== undefined ? DRILL.rthumb : 0.52);
+        }
+
+        if (gD.l) {
+          var f2L = axD.clone();
+          var c2L = pdD.clone().multiplyScalar(-self.SG.Left.curl);
+          var a2L = new THREE.Vector3().crossVectors(c2L, f2L).normalize();
+          var wrL = gD.l.clone()
+            .addScaledVector(axD, -palmLenL * wrB)
+            .addScaledVector(liftDirD, liftD);
+          self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand, wrL, leftPole);
+          self.orientHand('Left', f2L, a2L);
+          self.fingers('Left',
+            DRILL.lcurl !== undefined ? DRILL.lcurl : 0.90,
+            DRILL.lthumb !== undefined ? DRILL.lthumb : 0.48);
+        }
+      }
+      self.model.updateMatrixWorld(true);
+      return;
+    }
+
+    // --- КАЛАШ И ТОМПСОН ---
+    if (self.currentWeapon === 'rifle' || self.currentWeapon === 'smg') {
+      if (self.rifle) {
+        var fF = f2.clone(), aF = a2.clone();
+        if ((p.gw || 0) > 0.001) {
+          var ge = self.gunFrame(p.gyaw || 0, p.gpitch || 0, p.groll || 0);
+          fF.lerp(ge.f, p.gw).normalize();
+          aF.lerp(ge.a, p.gw); aF.addScaledVector(fF, -aF.dot(fF)).normalize();
+        }
+        var adsK = p.ads || 0;
+        if (adsK > 0.001) {
+          var cfA = self.camFrame;
+          var fAim = cfA.f.clone().normalize();
+          var aAim = cfA.u.clone();
+          aAim.addScaledVector(fAim, -aAim.dot(fAim)).normalize();
+          fF.lerp(fAim, adsK * 0.72).normalize();
+          aF.lerp(aAim, adsK * 0.72);
+          aF.addScaledVector(fF, -aF.dot(fF)).normalize();
+        }
+        if (p.ppitch || p.pyaw || p.proll) {
+          var cfD = self.camFrame;
+          var qd = new THREE.Quaternion().setFromAxisAngle(cfD.u, -(p.pyaw || 0) * D)
+            .multiply(new THREE.Quaternion().setFromAxisAngle(cfD.r, (p.ppitch || 0) * D))
+            .multiply(new THREE.Quaternion().setFromAxisAngle(cfD.f, (p.proll || 0) * D));
+          fF.applyQuaternion(qd); aF.applyQuaternion(qd);
+          aF.addScaledVector(fF, -aF.dot(fF)).normalize();
+        }
+        self.orientHand('Right', fF, aF);
+        if (adsK > 0.001) {
+          var aimRightTgt = tgt(SR, LR, p.rx * (1 - 0.35 * adsK) + 0.04 * adsK,
+            p.ry + 0.05 * adsK, p.rz + 0.08 * adsK);
+          if (rkOff) aimRightTgt.add(rkOff);
+          self.ik(B.RightArm, B.RightForeArm, B.RightHand, aimRightTgt, rightPole);
+          self.orientHand('Right', fF, aF);
+        }
+        self.fingers('Right', p.curl, p.thumb, p.idx);
+        self.model.updateMatrixWorld(true);
+        self.placeRifle();
+        self.model.updateMatrixWorld(true);
+        self.poseLeftHandRifle(LL, SL, leftPole);
+        self.model.updateMatrixWorld(true);
+        return;
+      }
+    }
+
+    // --- ЛЕВАЯ РУКА ДЛЯ ОСТАЛЬНЫХ ПРЕДМЕТОВ ---
+    var gunCfg = null;
+    if (self.currentWeapon === 'revolver' && self.revolver && REV.left) gunCfg = REV;
+    else if (self.currentWeapon === 'shotgun' && self.shotgun && SGN.left) gunCfg = SGN;
+    else if (self.currentWeapon === 'c4' && self.c4) gunCfg = C4G;
+
+    if (gunCfg) {
+      var gF = self._gunF, gA = self._gunA;
+      var gR = new THREE.Vector3().crossVectors(gF, gA);
+      var uu = self.HF.Right.palmLen * ARMS_SCALE;
+      var wr = wpp(B.RightHand);
+      var tL = wr.clone()
+        .addScaledVector(gR, gunCfg.lr * uu)
+        .addScaledVector(gA, gunCfg.lu * uu)
+        .addScaledVector(gF, gunCfg.lf * uu);
+      self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand, tL, leftPole);
+      var fL = gF.clone().addScaledVector(gR, gunCfg.lwrap).addScaledVector(gA, -0.1).normalize();
+      var aL = gA.clone().addScaledVector(fL, -gA.dot(fL)).normalize();
+      self.orientHand('Left', fL, aL);
+      self.fingers('Left', gunCfg.lcurl, gunCfg.lthumb);
+    } else if (self.currentWeapon === 'shotgun' ||
+               (self.currentWeapon === 'ironAxe' && self.ironAxe) ||
+               (self.currentWeapon === 'ironPickaxe' && self.ironPick)) {
+      B.LeftArm.scale.setScalar(0.001);
+      B.LeftForeArm.scale.setScalar(0.001);
+      B.LeftHand.scale.setScalar(0.001);
+    } else {
+      self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand, tgt(SL, LL, p.lx, p.ly, p.lz), leftPole);
+      var fl = wpp(B.LeftHand).clone().sub(wpp(B.LeftForeArm)).normalize();
+      var al = Ut.clone().multiplyScalar(0.8).addScaledVector(Rt, 0.5);
+      al.addScaledVector(fl, -al.dot(fl)).normalize();
+      self.orientHand('Left', fl, al);
+      self.fingers('Left', p.lcurl, 0.35);
+    }
+
+    self.model.updateMatrixWorld(true);
+    var rollVal = p.roll !== undefined ? p.roll : 90;
+    if (self.currentWeapon === 'axe') self.placeAxe(rollVal);
+    else if (self.currentWeapon === 'pickaxe') self.placeStonePick(rollVal);
+    else if (self.currentWeapon === 'ironAxe') self.placeIronAxe(rollVal);
+    else if (self.currentWeapon === 'ironPickaxe') self.placeIronPick(rollVal);
+    else if (self.currentWeapon === 'hammer' && self.hammer) self.placeHammer(rollVal);
+    else if (self.currentWeapon === 'torch' && self.torch) self.placeTorch(rollVal);
+    else if (self.currentWeapon === 'plan' && self.plan) self.placePlan(rollVal);
+    else if (self.currentWeapon === 'revolver' && self.revolver) self.placeRevolver();
+    else if (self.currentWeapon === 'shotgun' && self.shotgun) self.placeShotgun();
+    else if (self.currentWeapon === 'c4' && self.c4) self.placeC4();
+  };
 };
-this.rotW = function (b, ax, ang) {
-self.setWQ(b, new THREE.Quaternion().setFromAxisAngle(ax, ang).multiply(b.getWorldQuaternion(new THREE.Quaternion())));
-};
-this.aimW = function (b, from, to) {
-self.setWQ(b, new THREE.Quaternion().setFromUnitVectors(from, to).multiply(b.getWorldQuaternion(new THREE.Quaternion())));
-};
-// двухкостный IK (плечо-предплечье-кисть) с полюсом локтя
-this.ik = function (arm, fore, hand, target, pole) {
-var S = wp(arm), E = wp(fore), W = wp(hand);
-var l1 = E.distanceTo(S), l2 = W.distanceTo(E);
-var d = target.clone().sub(S);
-var dist = Math.min(d.length(), l1 + l2 - 1e-4);
-dist = Math.max(dist, Math.abs(l1 - l2) + 1e-3);
-d.normalize();
-var x = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
-var h = Math.sqrt(Math.max(l1 * l1 - x * x, 0));
-var p = pole.clone().addScaledVector(d, -pole.dot(d)).normalize();
-var En = S.clone().addScaledVector(d, x).addScaledVector(p, h);
-self.aimW(arm, E.clone().sub(S).normalize(), En.clone().sub(S).normalize());
-var E2 = wp(fore), W2 = wp(hand), T2 = S.clone().addScaledVector(d, dist);
-self.aimW(fore, W2.clone().sub(E2).normalize(), T2.clone().sub(E2).normalize());
-};
-this.orientHand = function (side, f2, a2) {
-var H = self.HF[side];
-var m0 = new THREE.Matrix4().makeBasis(H.f, H.a, H.c);
-var m1 = new THREE.Matrix4().makeBasis(f2, a2, new THREE.Vector3().crossVectors(f2, a2));
-var qm = new THREE.Quaternion().setFromRotationMatrix(m1.multiply(m0.clone().transpose()));
-self.setWQ(self.bones[side + 'Hand'], qm.multiply(H.wq));
-};
-var q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion();
-/* ✅ v0.4.55 idxRelax (0..1) — НАСКОЛЬКО указательный палец расслаблен
-относительно остальных (лежит на спусковом крючке, пока остальные
-сжаты на рукояти). 0 — поведение как раньше (у всех оружие) */
-this.fingers = function (side, curl, thumb, idxRelax) {
-var g = self.SG[side];
-var idxK = 1 - (idxRelax || 0);
-['Index', 'Middle', 'Ring', 'Pinky'].forEach(function (F, fi) {
-[70, 80, 55].forEach(function (deg, n) {
-var k = side + 'Hand' + F + (n + 1);
-var mult = [idxK, 1.05, 1.1, 1.15][fi];
-self.bones[k].quaternion.copy(rest[k].q)
-.multiply(q1.setFromAxisAngle(self.AXC[k], g.curl * deg * D * curl * mult));
-});
-});
-[[35, 22], [30, 8], [30, 4]].forEach(function (pair, n) {
-var k = side + 'HandThumb' + (n + 1);
-self.bones[k].quaternion.copy(rest[k].q)
-.multiply(q1.setFromAxisAngle(self.AXF[k], g.tf * pair[0] * D * thumb))
-.multiply(q2.setFromAxisAngle(self.AXN[k], g.tn * pair[1] * D * thumb));
-});
-};
-this.reach = function (s) {
-var a = wp(self.bones[s + 'Arm']), e = wp(self.bones[s + 'ForeArm']);
-return a.distanceTo(e) + e.distanceTo(wp(self.bones[s + 'Hand']));
-};
-// хват топора: рукоять через ладонь (GRIP из репозитория)
-var placeLikeAxe = function (roll, holder, weapon, grip) {
-var H = self.HF.Right;
-var gx = grip.sX, gp = grip.sP, G = grip.sG, S = grip.sS;
-var pos = H.h0.clone()
-.addScaledVector(H.f, H.palmLen * gx)
-.addScaledVector(H.n, gp)
-.applyMatrix4(H.inv);
-holder.position.copy(pos);
-var fl = H.f.clone().applyQuaternion(H.wq.clone().invert());
-var al = H.a.clone().applyQuaternion(H.wq.clone().invert());
-var cl = new THREE.Vector3().crossVectors(fl, al);
-var qb = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(fl, al, cl));
-holder.quaternion.copy(qb)
-.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (roll + grip.sR) * D));
-holder.scale.setScalar(S / H.ws);
-weapon.position.set(0, -G, 0);
-/* ✅ v0.5.22: наклон инструмента поперёк экрана (grip.tilt, град) —
-топор/кирка/факел держатся ПОД УГЛОМ, а не «столбом» */
-if (grip.tilt) weapon.rotation.z = grip.tilt * D;
-};
-this.placeAxe = function (roll) { placeLikeAxe(roll, self.axe.holder, self.axe.wrap, GRIP); };
-// ✅ каменная кирка — тот же хват, одна правая рука
-this.placeStonePick = function (roll) { placeLikeAxe(roll, self.stonePick.holder, self.stonePick.wrap, GRIP_SPICK); };
-// ✅ железная кирка — тот же хват, левая рука подхватывается сама
-this.placeIronPick = function (roll) { placeLikeAxe(roll, self.ironPick.holder, self.ironPick.wrap, GRIP_PICKAXE); };
-// ✅ v0.2.9 железный топор — тот же хват, одна правая рука
-this.placeIronAxe = function (roll) { placeLikeAxe(roll, self.ironAxe.holder, self.ironAxe.wrap, GRIP_IRONAXE); };
-this.placeHammer = function (roll) {
-if (!self.hammer) return;
-placeLikeAxe(roll, self.hammer.holder, self.hammer.wrap, GRIP_MACE);
-};
-// ✅ v0.4.53 факел — хват КАК У ТОПОРА (одна правая рука, рукоять в ладони)
-this.placeTorch = function (roll) {
-if (!self.torch) return;
-placeLikeAxe(roll, self.torch.holder, self.torch.wrap, GRIP_TORCH);
-};
-// ✅ v0.4.6 план строителя — тот же хват ладони, лист наклонён самим wrap
-this.placePlan = function (roll) {
-if (self.plan) placeLikeAxe(roll, self.plan.holder, self.plan.wrap, GRIP);
-};
-/* ✅ v0.4.41 хват С4: блок ПО ЦЕНТРУ между кистями. Позиция = середина
-между ладонями (мировые), ориентация — по рамке камеры рук (f/u/r)
-с доводкой C4.pitch/yaw/roll. Всё в локальном пространстве кости
-RightHand (holder — её ребёнок), как у остальных предметов */
-this.placeC4 = function () {
-var c4 = self.c4;
-if (!c4) return;
-var hb = self.bones.RightHand;
-var pr = self.bones.RightHand.getWorldPosition(new THREE.Vector3());
-var pl = self.bones.LeftHand.getWorldPosition(new THREE.Vector3());
-var mid = pr.clone().add(pl).multiplyScalar(0.5)
-.addScaledVector(self.camFrame.u, C4.oy || 0)
-.addScaledVector(self.camFrame.r, C4.ox || 0)
-.addScaledVector(self.camFrame.f, C4.oz || 0);
-var cf = self.camFrame.f, cu = self.camFrame.u, cr = self.camFrame.r;
-// рамка блока: перед — от игрока, вверх — вверх камеры
-var bf = cf.clone().multiplyScalar(Math.cos((C4.pitch || 0) * D))
-.addScaledVector(cu, Math.sin((C4.pitch || 0) * D)).normalize();
-var bu = cu.clone();
-if (C4.yaw || C4.roll) {
-var qe = new THREE.Quaternion().setFromEuler(
-new THREE.Euler((C4.pitch || 0) * D, (C4.yaw || 0) * D, (C4.roll || 0) * D, 'YXZ'));
-bf.applyQuaternion(qe); bu.applyQuaternion(qe);
-}
-var br = new THREE.Vector3().crossVectors(bf, bu).normalize();
-bu = new THREE.Vector3().crossVectors(br, bf).normalize();
-var qW = new THREE.Quaternion().setFromRotationMatrix(
-new THREE.Matrix4().makeBasis(br, bu, bf.clone().negate()));
-var hs = new THREE.Vector3().setFromMatrixScale(hb.matrixWorld).x || 1;
-c4.holder.scale.setScalar(C4.len / hs);
-var inv = hb.getWorldQuaternion(new THREE.Quaternion()).invert();
-c4.holder.quaternion.copy(inv.multiply(qW));
-var invM = hb.matrixWorld.clone().invert();
-c4.holder.position.copy(mid.applyMatrix4(invM));
-c4.wrap.rotation.set(0, 0, 0);
-c4.wrap.position.set(0, 0, 0);
-};
-/* ✅ v0.4.49 хват ШПРИЦА: ствол вдоль пальцев («дротик»), ладонь на
-точке хвата (SYR2.gx/gn), поршень-кнопка смотрит в сторону большого
-пальца (SYR2.roll — доворот вокруг иглы). Ориентация строится от
-текущих осей ладони — orientHand в ветке шприца уже развернул кисть
-так, что пальцы смотрят в точку укола, значит и игла туда же.
-sy._press (0..1) съезжает поршень к игле */
-this.placeSyringe = function () {
-var sy = self.syringe;
-if (!sy) return;
-var H = self.HF.Right;
-var pos = H.h0.clone()
-.addScaledVector(H.f, H.palmLen * SYR2.gx)
-.addScaledVector(H.n, SYR2.gn)
-.applyMatrix4(H.inv);
-sy.holder.position.copy(pos);
-var fl = H.f.clone().applyQuaternion(H.wq.clone().invert());
-var al = H.a.clone().applyQuaternion(H.wq.clone().invert());
-var xl = new THREE.Vector3().crossVectors(al, fl).normalize();
-var qb = new THREE.Quaternion().setFromRotationMatrix(
-new THREE.Matrix4().makeBasis(xl, al, fl));
-qb.multiply(new THREE.Quaternion().setFromAxisAngle(
-new THREE.Vector3(0, 0, 1), (SYR2.roll || 0) * D));
-sy.holder.quaternion.copy(qb);
-/* ✅ как у всех предметов: кость кисти в риге имеет мировой масштаб
-~0.009 (единицы модели), поэтому делим — иначе шприц 1 мм */
-sy.holder.scale.setScalar((SYR2.scale || 1) / (H.ws || 1));
-if (sy.plunger) sy.plunger.position.z = -(sy._press || 0) * (SYR2.press || 0.035);
-};
-// ✅ v0.4.6 хват РЕВОЛЬВЕРА: рукоять в правой ладони (сбоку), ствол строго
-// ВПЕРЁД. Ориентация берётся не от предплечья, а от «вперёд» торса
-// (self._gunF/_gunA считаются в pose), поэтому ствол всегда смотрит прямо
-this.placeRevolver = function () {
-var rv = self.revolver;
-if (self._revFlip !== REV.flip || self._revUD !== REV.upDown) self._refitRevolver();
-var H = self.HF.Right, hb = self.bones.RightHand;
-var pos = H.h0.clone()
-.addScaledVector(H.f, H.palmLen * REV.palm)
-.addScaledVector(H.n, REV.palmN)
-.applyMatrix4(H.inv);
-rv.holder.position.copy(pos);
-var hs = new THREE.Vector3().setFromMatrixScale(hb.matrixWorld).x || 1;
-rv.holder.scale.setScalar(REV.len / hs);   // модель = 1 по длине → REV.len метров
-var gf = self._gunF || self.FW, ga = self._gunA || self.UP;
-var gcr = new THREE.Vector3().crossVectors(gf, ga);
-var qg = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(gf, ga, gcr));
-/* ✅ v0.4.22 БЕГ: ствол вверх-влево к груди, плавно по _runW (0..1);
-при ударе/перезарядке (_swingType) наклон не добавляем */
-var runW = self._swingType ? 0 : (self._runW || 0);
-var pitch = (REV.pitch + 40 * runW) * (1 - (self._aimBlend || 0));
-var yawR = REV.yaw - 22 * runW;
-qg.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(REV.roll * D, yawR * D, pitch * D, 'XYZ')));
-var hq = hb.getWorldQuaternion(new THREE.Quaternion()).invert();
-rv.holder.quaternion.copy(hq.multiply(qg));
-rv.wrap.rotation.set(0, 0, 0);
-rv.wrap.position.set(REV.ox, REV.oy, REV.oz);
-};
-// ✅ v0.4.19 хват ДРОБОВИКА — то же тело, что у револьвера, но со своими
-// SGN-настройками (длиннее, тяжелее; левая рука вынесена под цевьё)
-this.placeShotgun = function () {
-var sg = self.shotgun;
-if (self._sgFlip !== SGN.flip || self._sgUD !== SGN.upDown) self._refitShotgun();
-var H = self.HF.Right, hb = self.bones.RightHand;
-var pos = H.h0.clone()
-.addScaledVector(H.f, H.palmLen * SGN.palm)
-.addScaledVector(H.n, SGN.palmN)
-.applyMatrix4(H.inv);
-sg.holder.position.copy(pos);
-var hs = new THREE.Vector3().setFromMatrixScale(hb.matrixWorld).x || 1;
-sg.holder.scale.setScalar(SGN.len / hs);   // модель = 1 по длине → SGN.len метров
-var gf = self._gunF || self.FW, ga = self._gunA || self.UP;
-var gcr = new THREE.Vector3().crossVectors(gf, ga);
-var qg = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(gf, ga, gcr));
-/* ✅ v0.4.22 БЕГ: длинный ствол дробовика тоже вверх-влево к груди */
-var runW = self._swingType ? 0 : (self._runW || 0);
-var pitch = (SGN.pitch + 34 * runW) * (1 - (self._aimBlend || 0));
-var yawS = SGN.yaw - 18 * runW;
-qg.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(SGN.roll * D, yawS * D, pitch * D, 'XYZ')));
-var hq = hb.getWorldQuaternion(new THREE.Quaternion()).invert();
-sg.holder.quaternion.copy(hq.multiply(qg));
-sg.wrap.rotation.set(0, 0, 0);
-sg.wrap.position.set(SGN.ox, SGN.oy, SGN.oz);
-};
-// ✅ v0.4.21 хват КАЛАША — порт placeAK из репозитория: автомат висит
-// на правой кисти (пистолетная рукоять в ладони), ствол вперёд.
-// ✅ v0.4.35: та же функция ставит и ТОМПСОН (конфиг по kind)
-this.placeRifle = function () {
-var rf = self.rifle;
-if (!rf) return;
-var G = RIFLE_CFGS[rf.kind || 'ak'].grip;
-var H = self.HF.Right;
-var pos = H.h0.clone()
-.addScaledVector(H.f, H.palmLen * G.sX)
-.addScaledVector(H.n, G.sP)
-.applyMatrix4(H.inv);
-rf.holder.position.copy(pos);
-var fl = H.f.clone().applyQuaternion(H.wq.clone().invert());
-var al = H.a.clone().applyQuaternion(H.wq.clone().invert());
-var cl = new THREE.Vector3().crossVectors(fl, al);
-var qb = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(fl, al, cl));
-rf.holder.quaternion.copy(qb).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), G.sR * D));
-/* ✅ v0.4.56 ADS-масштаб: в прицеле оружие крупнее на adsScale
-(томпсон ×1.06 — «солиднее», не мельчит), множитель плавно
-нарастает по _ads; у калаша adsScale нет — поведение прежнее */
-var adsS = 1 + ((RIFLE_CFGS[rf.kind || 'ak'].ads.adsScale || 1) - 1) * Math.min(1, self._ads || 0);
-rf.holder.scale.setScalar(G.sS / (H.ws || 1) * adsS);
-rf.proto.position.set(0, 0, 0);
-rf.proto.rotation.set(0, Math.PI / 2, 0);   // ствол из Y → вперёд по пальцам (как в репозитории)
-};
-// ✅ v0.4.21 явная ориентация ствола в камере (порт gunFrame):
-// yaw (+вправо), pitch (+дуло вверх), roll (+по часовой), градусы
-this.gunFrame = function (yaw, pitch, roll) {
-var c = self.camFrame;
-var q = new THREE.Quaternion().setFromAxisAngle(c.u, -yaw * D)
-.multiply(new THREE.Quaternion().setFromAxisAngle(c.r, pitch * D));
-var f = c.f.clone().applyQuaternion(q);
-var u = c.u.clone().applyQuaternion(q);
-u.applyQuaternion(new THREE.Quaternion().setFromAxisAngle(f, roll * D));
-return { f: f, a: u };
-};
-/* ---------- ✅ v0.4.57 ДУЛО ТЕКУЩЕГО ОРУЖИЯ (для трассеров) ----------
-Возвращает мировую позицию дульного среза ВИДИМОГО ствола —
-трассер вылетает именно из ствола, а не из точки возле камеры
-(старый muzzleWorldPos в gameworld.js брал камеру + офсет —
-выглядело «рандомно»). Универсально: берём мировой габаритный
-бокс активного прото-оружия и дальний по стволу угол = дуло.
-f — направление ствола в мире (_gunF, выставляется в позах) */
-var _mzBox = new THREE.Box3(), _mzC = new THREE.Vector3(), _p = new THREE.Vector3();
-var _qInv = new THREE.Quaternion(), _v3 = new THREE.Vector3();
-this.muzzleWorld = function (out) {
-var obj = null;
-if (self.rifle && self.rifle.holder.visible) obj = self.rifle.proto;
-else if (self.revolver && self.revolver.holder.visible) obj = self.revolver.proto;
-else if (self.shotgun && self.shotgun.holder.visible) obj = self.shotgun.proto;
-if (!obj) return null;
-var f = self._gunF || self.FW;
-obj.updateMatrixWorld(true);
-_mzBox.setFromObject(obj);
-_mzBox.getCenter(_mzC);
-/* 8 углов бокса: тот, что дальше всех вдоль ствола от центра — дуло;
-чуть отступаем назад к центру (срез ствола, не «нос» бокса с прицелом) */
-var mn = _mzBox.min, mx = _mzBox.max, best = null, bd = -Infinity;
-for (var i = 0; i < 8; i++) {
-_p.set(i & 1 ? mx.x : mn.x, i & 2 ? mx.y : mn.y, i & 4 ? mx.z : mn.z);
-var d = _p.clone().sub(_mzC).dot(f);
-if (d > bd) { bd = d; best = _p.clone(); }
-}
-out.copy(best).addScaledVector(f, -bd * 0.10);   // 10% назад от носа бокса
-/* ✅ руки живут в СВОЕЙ сцене (handsScene + статичная handsCamera
-в (0, 1.7, 0), взгляд по +Z) — точка дула в её координатах.
-Перевод в МИР: офсет от камеры рук → в ЛОКАЛЬ камеры рук
-(inverse кватерниона), затем кватернионом ОСНОВНОЙ камеры в
-мир + её позиция. Обе камеры — THREE-камеры (смотрят по −z
-локально), поэтому прямой перенос кватернионов корректен при
-любом yaw/pitch игрока */
-out.sub(self.camFrame.pos);
-_qInv.copy(self.handsCamera.quaternion).invert();
-out.applyQuaternion(_qInv).applyQuaternion(self.camera.quaternion);
-out.add(_v3.copy(self.camera.position));
-return out;
-};
-// ✅ v0.4.21 цель ЛЕВОЙ руки (порт leftGunTarget): считается от РЕАЛЬНОГО
-// положения автомата в мире — рука привязана к цевью и не уезжает
-// при беге/отдаче/прицеливании. shortfall > 0 — на сколько не достаёт
-this.rifleLeftTarget = function (LL, SL) {
-var B = self.bones;
-var cfg = RIFLE_CFGS[self.rifle.kind || 'ak'];
-var G = cfg.left, HALF_H = cfg.halfH, HALF_W = cfg.halfW;
-/* ✅ v0.4.56: в ADS у левой руки СВОИ цели (G.ads), плавно
-смешиваются с idle-целями по _ads — оружие у глаз, и ладонь
-съезжает с вертикальной стойки под ресивер (стойка на 0.77 м
-от плеча — недосягаема при reach 0.55) */
-var adsK = Math.min(1, self._ads || 0), AG = G.ads;
-var yPref = AG ? G.yPref + (AG.yPref - G.yPref) * adsK : G.yPref;
-var yRear = AG ? G.yRear + (AG.yRear - G.yRear) * adsK : G.yRear;
-var zC = AG ? G.zCenter + (AG.zCenter - G.zCenter) * adsK : G.zCenter;
-var obj = self.rifle.proto, objW = obj.matrixWorld;
-var fwd = new THREE.Vector3(0, 0, 1).transformDirection(objW);   // куда смотрит дуло
-var up = new THREE.Vector3(0, 1, 0).transformDirection(objW);    // верх оружия
-var right = new THREE.Vector3().crossVectors(fwd, up).normalize();
-var unit = new THREE.Vector3().setFromMatrixScale(objW).x;       // метров на ед. модели
-var palmLenW = wp(B.LeftHand).distanceTo(wp(B.LeftHandMiddle1));
-// ладонь смотрит вверх и чуть вправо (к оружию), пальцы вперёд-вправо
-var pd = up.clone().addScaledVector(right, G.palmTilt).normalize();
-var fa = G.fingerAng * D;
-var f2 = fwd.clone().multiplyScalar(Math.cos(fa)).addScaledVector(right, Math.sin(fa));
-f2.addScaledVector(pd, -f2.dot(pd)).normalize();
-var c2 = pd.clone().multiplyScalar(-self.SG.Left.curl);
-var a2 = new THREE.Vector3().crossVectors(c2, f2).normalize();
-// от центра ладони до оси цевья
-var halfExt = (Math.abs(pd.dot(up)) * HALF_H + Math.abs(pd.dot(right)) * HALF_W) * unit;
-var dist = halfExt + G.palmThick * palmLenW;
-// ищем самую переднюю точку цевья, до которой рука достаёт
-var reachMax = LL * 0.985;
-var t0 = yPref, t1 = yRear, W = null, bestW = null, bestD = Infinity, N = 12;
-for (var i = 0; i < N; i++) {
-var t = t0 + (t1 - t0) * (i / (N - 1));
-var gc = obj.localToWorld(new THREE.Vector3(0, zC, -t));
-var w = gc.addScaledVector(pd, -dist).addScaledVector(f2, -G.palmFrac * palmLenW);
-var d = w.distanceTo(SL);
-if (d < bestD) { bestD = d; bestW = w; }
-if (d <= reachMax) { W = w; break; }
-}
-return { W: W || bestW, f2: f2, a2: a2, shortfall: W ? 0 : (bestD - reachMax) };
-};
-// ✅ v0.4.21 левая рука НА цевье калаша (порт poseLeftHandGun)
-// ✅ v0.4.55: конфиг по оружию (curl/thumb/twistShare томпсона — свои,
-// раньше всегда брались GRIP_AK_LEFT — левая кисть томпсона жала
-// пальцами «по-калашьи» независимо от GRIP_TP_LEFT)
-this.poseLeftHandRifle = function (LL, SL, pole) {
-var G = RIFLE_CFGS[self.rifle.kind || 'ak'].left, H = self.HF.Left;
-var T = self.rifleLeftTarget(LL, SL);
-self.ik(self.bones.LeftArm, self.bones.LeftForeArm, self.bones.LeftHand, T.W, pole);
-// часть разворота ладони отдаём предплечью (запястье не «выкручивается»)
-var e = wp(self.bones.LeftHand).sub(wp(self.bones.LeftForeArm)).normalize();
-var R = self.bones.LeftHand.getWorldQuaternion(new THREE.Quaternion()).multiply(H.wq.clone().invert());
-var aCur = H.a.clone().applyQuaternion(R);
-aCur.addScaledVector(e, -aCur.dot(e));
-var aTgt = T.a2.clone().addScaledVector(e, -T.a2.dot(e));
-if (aCur.lengthSq() > 1e-6 && aTgt.lengthSq() > 1e-6) {
-aCur.normalize(); aTgt.normalize();
-var ang = Math.atan2(e.dot(new THREE.Vector3().crossVectors(aCur, aTgt)), aCur.dot(aTgt));
-self.rotW(self.bones.LeftForeArm, e, ang * G.twistShare);
-}
-self.orientHand('Left', T.f2, T.a2);
-self.fingers('Left', G.curl, G.thumb);
-};
-// рамка камеры рук
-(function () {
-var cf = HANDS_CAM_TARGET.clone().sub(HANDS_CAM_POS).normalize();
-var cr = new THREE.Vector3().crossVectors(cf, new THREE.Vector3(0, 1, 0)).normalize();
-var cu = new THREE.Vector3().crossVectors(cr, cf).normalize();
-self.camFrame = { pos: HANDS_CAM_POS.clone(), f: cf, u: cu, r: cr };
-})();
-/* ---------- применение позы к ригу ---------- */
-this.pose = function (p, fp) {
-var B = self.bones, rest = self.rest;
-var UP = self.UP, RT = self.RT, FW = self.FW, LF = self.LF;
-var wpp = function (b) { return b.getWorldPosition(new THREE.Vector3()); };
-for (var k in B) {
-B[k].quaternion.copy(rest[k].q);
-B[k].scale.copy(rest[k].s);
-/* ✅ v0.4.48: и ПОЗИЦИЯ — ретаргет шприца (v0.4.47) сдвигал кости
-рук, и при смене оружия они оставались сдвинутыми («все руки
-испортились»). Теперь каждый кадр кость возвращается в rest
-полностью — у всех предметов руки ровно как в v0.4.46 */
-B[k].position.copy(rest[k].p);
-}
-if (fp) {
-B.LeftArm.scale.multiplyScalar(ARMS_SCALE);
-B.RightArm.scale.multiplyScalar(ARMS_SCALE);
-// ✅ v0.2.10: у железной кирки левая рука больше НЕ тянется к рукояти —
-// она скрыта (как у железного топора), обе руки держат всё одной правой
-}
-self.model.position.y = 0;
-self.model.updateMatrixWorld(true);
-self.rotW(B.Hips, UP, p.hy * D);
-['Spine', 'Spine1', 'Spine2'].forEach(function (k) {
-self.rotW(B[k], UP, p.sy * D / 3);
-self.rotW(B[k], LF, p.sx * D / 3);
-});
-self.rotW(B.Head, LF, p.hx * D);
-[['Left', p.ltx, p.ltk], ['Right', p.rtx, p.rtk]].forEach(function (pair) {
-var s = pair[0], tx = pair[1], tk = pair[2];
-self.rotW(B[s + 'UpLeg'], LF, -tx * D);
-self.rotW(B[s + 'Leg'], LF, tk * D);
-self.rotW(B[s + 'Foot'], LF, (tx - tk) * D);
-});
-self.model.updateMatrixWorld(true);
-self.model.position.y = self.REST_ANKLE - Math.min(wpp(B.LeftFoot).y, wpp(B.RightFoot).y);
-self.model.updateMatrixWorld(true);
-var qT = B.Spine2.getWorldQuaternion(new THREE.Quaternion()).multiply(rest.Spine2.wq.clone().invert());
-var Ut = UP.clone().applyQuaternion(qT);
-var Ft = FW.clone().applyQuaternion(qT);
-var Rt = RT.clone().applyQuaternion(qT);
-var tgt = function (S, L, x, y, z) {
-return S.clone().addScaledVector(Rt, x * L).addScaledVector(Ut, y * L).addScaledVector(Ft, z * L);
-};
-var LR = self.reach('Right'), SR = wpp(B.RightArm);
-var LL = self.reach('Left'), SL = wpp(B.LeftArm);
-var rightPole = Ut.clone().multiplyScalar(-1).addScaledVector(Rt, 0.5).addScaledVector(Ft, -0.3);
-var leftPole  = Ut.clone().multiplyScalar(-1).addScaledVector(Rt, -0.5).addScaledVector(Ft, -0.3);
-/* ✅ ПРАВАЯ РУКА + оружие (топор ИЛИ кирка) */
-// ✅ v0.4.21: у КАЛАША отдача/дрожь — смещения в осях камеры (метры),
-// двигают ВЕСЬ автомат вместе с кистью (порт off из репозитория)
-var rkOff = null;
-if ((self.currentWeapon === 'rifle' || self.currentWeapon === 'smg') &&
-self.rifle && self.camFrame) {
-rkOff = new THREE.Vector3()
-.addScaledVector(self.camFrame.r, p.ox || 0)
-.addScaledVector(self.camFrame.u, p.oy || 0)
-.addScaledVector(self.camFrame.f, p.oz || 0);
-}
-var rTgt = tgt(SR, LR, p.rx, p.ry, p.rz);
-if (rkOff) rTgt.add(rkOff);
-self.ik(B.RightArm, B.RightForeArm, B.RightHand, rTgt, rightPole);
-var ph = p.rphi * D;
-var a2 = Ut.clone().multiplyScalar(Math.cos(ph)).addScaledVector(Ft, Math.sin(ph))
-.applyAxisAngle(Ut, p.ryaw * D).normalize();
-var fd = wpp(B.RightHand).clone().sub(wpp(B.RightForeArm)).normalize();
-var pr = fd.clone().addScaledVector(a2, -fd.dot(a2));
-var ln = pr.length(); pr.normalize();
-var gg = new THREE.Vector3().crossVectors(a2, Rt).normalize();
-if (gg.dot(pr) < 0) gg.negate();
-var w = Math.min(1, Math.max(0, (ln - 0.35) / 0.35));
-var f2 = pr.multiplyScalar(w).addScaledVector(gg, 1 - w).normalize();
-self.orientHand('Right', f2, a2);
-self._gunF = gg.clone();   // «вперёд» торса ⟂ ладони (куда смотрит ствол)
-self._gunA = a2.clone();   // «вверх» ладони
-self.fingers('Right', p.curl, p.thumb);
-/* ✅ v0.4.49 ШПРИЦ — СВОЯ АНИМАЦИЯ НА НАШЕМ РИГЕ. Левая подставляет
-предплечье ладонью вверх, правая «дротиком» вдавливает шприц в
-левую руку. Игла ПРИВЯЗАНА К РИГУ: точка укола считается от
-реальной левой кисти каждый кадр (как rifleLeftTarget у калаша),
-и правая рука досылается так, чтобы кончик иглы точно встал в
-точку (pen<0 — над кожей, >0 — вошла). Пальцы правой обхватывают
-ствол, большой палец давит поршень. В покое — шприц у лица иглой
-вверх, руки свободны (кейфреймы). Настройка: BrixFirstPerson.SYR2 */
-if (self.currentWeapon === 'syringe' && self.syringe) {
-var sy = self.syringe;
-var SYD = (CL.syringe && CL.syringe.dur) || 5.73;
-var playing = self._swingType === 'syringe';
-var prog = playing ? Math.min(1, Math.max(0, self._animTime / SYD)) : 0;
-var smq = function (u) { u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u); };
-// поршень: 0.52–0.60 продавливается, до 0.74 остаётся, потом отпускается
-var pr = 0;
-if (playing) {
-if (prog >= 0.52 && prog < 0.60) pr = smq((prog - 0.52) / 0.08);
-else if (prog >= 0.60 && prog < 0.74) pr = 1;
-else if (prog >= 0.74 && prog < 0.84) pr = 1 - smq((prog - 0.74) / 0.10);
-}
-sy._press = pr;
-// presW — левая в позе «подставила предплечье» (0..1);
-// ✅ v0.4.49 он же наклоняет камеру рук вниз (см. renderOverlay)
-var presW = 0;
-if (prog >= 0.10 && prog < 0.26) presW = smq((prog - 0.10) / 0.16);
-else if (prog >= 0.26 && prog < 0.74) presW = 1;
-else if (prog >= 0.74 && prog < 0.90) presW = 1 - smq((prog - 0.74) / 0.16);
-sy._lookW = playing ? presW : 0;
-/* 1) ЛЕВАЯ РУКА — IK кейфреймов + поворот ладони вверх */
-self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand,
-tgt(SL, LL, p.lx, p.ly, p.lz), leftPole);
-var fLr = wpp(B.LeftHand).clone().sub(wpp(B.LeftForeArm)).normalize();
-var aLr = Ut.clone().multiplyScalar(0.8).addScaledVector(Rt, 0.5);
-aLr.addScaledVector(fLr, -aLr.dot(fLr)).normalize();
-var fLp = Rt.clone().multiplyScalar(0.85).addScaledVector(Ft, -0.45).normalize();
-var aLp = Ut.clone().cross(fLp).normalize();      // ладонь вверх
-var fLm = fLr.clone().lerp(fLp, presW).normalize();
-var aLm = aLr.clone().lerp(aLp, presW).normalize();
-self.orientHand('Left', fLm, aLm);
-self.fingers('Left', p.lcurl, 0.3);
-self.model.updateMatrixWorld(true);
-/* 2) точка укола — на предплечье левой (между запястьем и локтем);
-приподъём ВВЕРХ (наружная сторона подставленного предплечья —
-куда игла входит сверху) */
-var site = wpp(B.LeftForeArm).clone().lerp(wpp(B.LeftHand), SYR2.siteFrac)
-.addScaledVector(Ut, SYR2.siteUp * presW);
-/* 3) ✅ v0.4.49 направление иглы ЯВНОЕ: сверху-справа ВНИЗ-ВЛЕВО в
-подставленное предплечье (реальный укол), а не «куда смотрит
-рука» — иначе правая рука всегда оказывается ниже точки укола
-(плечо ниже цели) и колет СНИЗУ вверх. В покое — игла вверх. */
-var fInj = Ut.clone().multiplyScalar(-0.75).addScaledVector(Rt, -0.45)
-.addScaledVector(Ft, 0.75).normalize();
-var fIdle = Ut.clone().multiplyScalar(0.62).addScaledVector(Ft, 0.62)
-.addScaledVector(Rt, 0.05).normalize();
-var f2s = fInj.clone().lerp(fIdle, 1 - presW).normalize();
-var aT = Ut.clone().multiplyScalar(0.85).addScaledVector(Ft, 0.45);
-aT.addScaledVector(f2s, -aT.dot(f2s)).normalize();  // поршень вверх
-self.orientHand('Right', f2s, aT);
-self.fingers('Right', p.curl, p.thumb);
-self.placeSyringe();
-self.model.updateMatrixWorld(true);
-/* 4) привязка иглы: кончик — точно в точке укола (сдвигаем ВСЮ
-правую руку вдоль направления иглы — как ADS у калаша) */
-var pen = null;
-if (presW > 0.85) {
-if (prog < 0.38) pen = -SYR2.hover;
-else if (prog < 0.46) pen = -SYR2.hover +
-(SYR2.pen + SYR2.hover) * smq((prog - 0.38) / 0.08);
-else if (prog < 0.68) pen = SYR2.pen;
-else pen = SYR2.pen + (-SYR2.hover - SYR2.pen) * smq((prog - 0.68) / 0.10);
-}
-if (pen !== null) {
-var tipW = sy.holder.localToWorld(new THREE.Vector3(0, 0, sy.tipZ));
-var des = site.clone().addScaledVector(f2s, pen);
-var wr2 = wpp(B.RightHand).clone().add(des.sub(tipW));
-self.ik(B.RightArm, B.RightForeArm, B.RightHand, wr2, rightPole);
-self.orientHand('Right', f2s, aT);
-self.fingers('Right', p.curl, p.thumb);
-self.placeSyringe();
-}
-self.model.updateMatrixWorld(true);
-return;   // ветка шприца — общая левая/инструменты не нужны
-}
-/* ✅ v0.4.21 КАЛАШ: явная ориентация (gw — при беге ствол к груди) →
-прицел ПКМ (линия целик→мушка на ось камеры, как в репозитории) →
-добавочные повороты отдачи → автомат на кисти → левая рука
-ПРИВЯЗАНА К ЦЕВЬЮ (считается от реальной модели). Общая поза
-дальше не нужна — выходим */
-if (self.currentWeapon === 'rifle' || self.currentWeapon === 'smg') {
-if (self.rifle) {
-var cfgR = RIFLE_CFGS[self.rifle.kind || 'ak'];
-var fF = f2.clone(), aF = a2.clone();
-if ((p.gw || 0) > 0.001) {
-var ge = self.gunFrame(p.gyaw || 0, p.gpitch || 0, p.groll || 0);
-fF.lerp(ge.f, p.gw).normalize();
-aF.lerp(ge.a, p.gw); aF.addScaledVector(fF, -aF.dot(fF)).normalize();
-}
-var adsK = p.ads || 0;
-var ptAk = function (q) { return new THREE.Vector3(q.x || 0, q.z, -q.y); };
-/* ✅ v0.4.56: якорь ADS — из конфига (томпсон = МУШКА, калаш =
-целик как раньше). Якорь — точка, которая ложится на ось
-камеры на дистанции ads.dist; от неё считается сдвиг кисти */
-var anchorAk = function () {
-return self.rifle.proto.localToWorld(ptAk(cfgR.ads.anchor || cfgR.ads.rear));
-};
-var PnAk = null;
-if (adsK > 0.001) {
-// где целик был бы БЕЗ прицеливания — переход плавный
-self.orientHand('Right', fF, aF);
-self.model.updateMatrixWorld(true);
-self.placeRifle();
-self.model.updateMatrixWorld(true);
-PnAk = anchorAk().clone();
-var rearL = ptAk(cfgR.ads.rear), frontL = ptAk(cfgR.ads.front);
-var gam = Math.atan2(frontL.y - rearL.y, frontL.z - rearL.z);
-var cfA = self.camFrame;
-var fAim = cfA.f.clone().multiplyScalar(Math.cos(gam)).addScaledVector(cfA.u, -Math.sin(gam)).normalize();
-var aAim = cfA.u.clone().multiplyScalar(Math.cos(gam)).addScaledVector(cfA.f, Math.sin(gam)).normalize();
-fF.lerp(fAim, adsK).normalize();
-aF.lerp(aAim, adsK); aF.addScaledVector(fF, -aF.dot(fF)).normalize();
-}
-if (p.ppitch || p.pyaw || p.proll) {
-var cfD = self.camFrame;
-var qd = new THREE.Quaternion().setFromAxisAngle(cfD.u, -(p.pyaw || 0) * D)
-.multiply(new THREE.Quaternion().setFromAxisAngle(cfD.r, (p.ppitch || 0) * D))
-.multiply(new THREE.Quaternion().setFromAxisAngle(cfD.f, (p.proll || 0) * D));
-fF.applyQuaternion(qd); aF.applyQuaternion(qd);
-}
-self.orientHand('Right', fF, aF);
-if (adsK > 0.001 && PnAk) {
-// двигаем кисть так, чтобы целик лёг на ось камеры
-self.model.updateMatrixWorld(true);
-self.placeRifle();
-self.model.updateMatrixWorld(true);
-var Pa = self.camFrame.pos.clone().addScaledVector(self.camFrame.f, cfgR.ads.dist)
-.add(rkOff || new THREE.Vector3());
-var Pt = PnAk.clone().lerp(Pa, adsK);
-var Wr = wp(B.RightHand).clone().add(Pt.sub(anchorAk()));
-self.ik(B.RightArm, B.RightForeArm, B.RightHand, Wr, rightPole);
-self.orientHand('Right', fF, aF);
-}
-self.fingers('Right', p.curl, p.thumb, p.idx);   // ✅ v0.4.55: указательный — на спуске
-// автомат на правой руке → левая к цевью (привязана к модели)
-self.model.updateMatrixWorld(true);
-self.placeRifle();
-self.model.updateMatrixWorld(true);
-self.poseLeftHandRifle(LL, SL, leftPole);
-self.model.updateMatrixWorld(true);
-return;
-}
-}
-/* ЛЕВАЯ РУКА */
-var gunCfg = null;
-if (self.currentWeapon === 'revolver' && self.revolver && REV.left) gunCfg = REV;
-else if (self.currentWeapon === 'shotgun' && self.shotgun && SGN.left) gunCfg = SGN;
-else if (self.currentWeapon === 'c4' && self.c4) gunCfg = C4G;   // ✅ v0.4.41: левая — у блока слева
-if (gunCfg) {
-// ✅ v0.4.6 РЕВОЛЬВЕР / ✅ v0.4.19 ДРОБОВИК: левая кисть ставится ОТ
-// ПРАВОЙ (у дробовика — под цевьём, см. SGN.lr/lu/lf), пальцы охватывают
-var gF = self._gunF, gA = self._gunA;
-var gR = new THREE.Vector3().crossVectors(gF, gA);      // вправо
-var uu = self.HF.Right.palmLen * ARMS_SCALE;            // длина кисти в мире
-var wr = wpp(B.RightHand);
-var tL = wr.clone()
-.addScaledVector(gR, gunCfg.lr * uu)
-.addScaledVector(gA, gunCfg.lu * uu)
-.addScaledVector(gF, gunCfg.lf * uu);
-self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand, tL, leftPole);
-var fL = gF.clone().addScaledVector(gR, gunCfg.lwrap).addScaledVector(gA, -0.1).normalize();
-var aL = gA.clone().addScaledVector(fL, -gA.dot(fL)).normalize();
-self.orientHand('Left', fL, aL);
-self.fingers('Left', gunCfg.lcurl, gunCfg.lthumb);
-} else if (self.currentWeapon === 'shotgun' ||
-(self.currentWeapon === 'ironAxe' && self.ironAxe) ||
-(self.currentWeapon === 'ironPickaxe' && self.ironPick)) {
-// ✅ v0.2.9 ЖЕЛЕЗНЫЙ ТОПОР / ✅ v0.2.10 ЖЕЛЕЗНАЯ КИРКА — левая рука
-// СКРЫТА: кости левой руки схлопываются (scale → ~0). Риг — SkinnedMesh:
-// вершины, привязанные к костям левой руки, стягиваются в точку плеча и
-// рука исчезает (в 1-м лице виден только материал *arms*, остальное тело
-// скрыто, так что деформаций больше нигде не видно). Правая рука с
-// инструментом уже заняла своё место, инструмент ставится ниже.
-// ✅ v0.4.20 ДРОБОВИК — то же самое: левая рука УБРАНА, дробовик
-// держит только ПРАВАЯ рука (по просьбе игрока), даже при перезарядке.
-B.LeftArm.scale.setScalar(0.001);
-B.LeftForeArm.scale.setScalar(0.001);
-B.LeftHand.scale.setScalar(0.001);
-} else {
-// (расслабленная, как в репозитории для топора)
-self.ik(B.LeftArm, B.LeftForeArm, B.LeftHand, tgt(SL, LL, p.lx, p.ly, p.lz), leftPole);
-var fl = wpp(B.LeftHand).clone().sub(wpp(B.LeftForeArm)).normalize();
-var al = Ut.clone().multiplyScalar(0.8).addScaledVector(Rt, 0.5);
-al.addScaledVector(fl, -al.dot(fl)).normalize();
-self.orientHand('Left', fl, al);
-self.fingers('Left', p.lcurl, 0.3);
-}
-self.model.updateMatrixWorld(true);
-// все инструменты — хват ОДНОЙ правой руки:
-// каменный топор, каменная кирка, железный топор и железная кирка
-// (левая рука расслаблена или схлопнута выше)
-if (self.currentWeapon === 'axe') self.placeAxe(p.roll !== undefined ? p.roll : 90);
-else if (self.currentWeapon === 'pickaxe') self.placeStonePick(p.roll !== undefined ? p.roll : 90);
-else if (self.currentWeapon === 'ironAxe') self.placeIronAxe(p.roll !== undefined ? p.roll : 90);
-else if (self.currentWeapon === 'ironPickaxe') self.placeIronPick(p.roll !== undefined ? p.roll : 90);
-else if (self.currentWeapon === 'hammer' && self.hammer) self.placeHammer(p.roll !== undefined ? p.roll : 90);   // ✅ v0.9.4 киянка
-else if (self.currentWeapon === 'torch' && self.torch) self.placeTorch(p.roll !== undefined ? p.roll : 90);   // ✅ v0.4.53 факел
-else if (self.currentWeapon === 'plan' && self.plan) self.placePlan(p.roll !== undefined ? p.roll : 90);
-else if (self.currentWeapon === 'revolver' && self.revolver) self.placeRevolver();
-else if (self.currentWeapon === 'shotgun' && self.shotgun) self.placeShotgun();
-else if (self.currentWeapon === 'c4' && self.c4) self.placeC4();   // ✅ v0.4.41 С4 — по центру между кистями
-};
-};
-/* ---------- видимость: в 1-м лице только руки (материал *arms*) ---------- */
+
 FirstPersonPlayer.prototype._applyVisibility = function (showArms) {
-if (!this.model || !this.meshes) return;
-this.visible = showArms;
-for (var i = 0; i < this.meshes.length; i++) {
-var m = this.meshes[i];
-var mn = (m.material && m.material.name) || '';
-var isArm = /arms/i.test(mn);
-if (this._firstPerson) m.visible = showArms && isArm;
-else m.visible = showArms;
-}
+  if (!this.model || !this.meshes) return;
+  this.visible = showArms;
+  for (var i = 0; i < this.meshes.length; i++) {
+    var m = this.meshes[i];
+    var mn = (m.material && m.material.name) || '';
+    var isArm = /arms/i.test(mn);
+    if (this._firstPerson) m.visible = showArms && isArm;
+    else m.visible = showArms;
+  }
 };
-/** ✅ Выбор оружия: 'axe' | 'pickaxe' (каменная) | 'ironPickaxe' (железная) |
-*  'ironAxe' (железный топор, v0.2.9) | 'revolver' (v0.4.5) | null */
-/* ✅ v0.4.6: текстура ватмана — голубая бумага, белая сетка-чертёж,
-эскиз домика (фундамент/стены/потолок) и штамп «BRIX» в углу */
+
 FirstPersonPlayer.prototype._makePlanTexture = function () {
-var c = document.createElement('canvas');
-c.width = 256; c.height = 192;
-var x = c.getContext('2d');
-x.fillStyle = '#9db6c9';
-x.fillRect(0, 0, 256, 192);
-// лёгкие возрастные пятна
-for (var i = 0; i < 14; i++) {
-x.fillStyle = 'rgba(120,140,155,' + (0.05 + Math.random() * 0.08).toFixed(3) + ')';
-x.beginPath();
-x.arc(Math.random() * 256, Math.random() * 192, 6 + Math.random() * 22, 0, Math.PI * 2);
-x.fill();
-}
-// белая сетка чертежа
-x.strokeStyle = 'rgba(255,255,255,0.5)';
-x.lineWidth = 1;
-for (var gx = 0; gx <= 256; gx += 16) {
-x.beginPath(); x.moveTo(gx, 0); x.lineTo(gx, 192); x.stroke();
-}
-for (var gy = 0; gy <= 192; gy += 16) {
-x.beginPath(); x.moveTo(0, gy); x.lineTo(256, gy); x.stroke();
-}
-x.strokeStyle = 'rgba(255,255,255,0.8)';
-for (var g4 = 0; g4 <= 256; g4 += 64) {
-x.beginPath(); x.moveTo(g4, 0); x.lineTo(g4, 192); x.stroke();
-x.beginPath(); x.moveTo(0, g4); x.lineTo(256, g4); x.stroke();
-}
-// эскиз домика: фундамент (штриховка), стены, крыша-потолок
-x.strokeStyle = 'rgba(255,255,255,0.95)';
-x.lineWidth = 2;
-x.strokeRect(84, 92, 88, 44);                       // стены
-x.beginPath();                                      // крыша/потолок
-x.moveTo(84, 92); x.lineTo(128, 62); x.lineTo(172, 92); x.stroke();
-x.lineWidth = 1;
-for (var hx = 86; hx < 172; hx += 8) {              // штриховка фундамента
-x.beginPath(); x.moveTo(hx, 136); x.lineTo(hx + 6, 142); x.stroke();
-}
-x.strokeRect(84, 136, 88, 6);                       // фундамент
-x.strokeRect(118, 110, 18, 26);                     // дверь
-// штамп
-x.fillStyle = 'rgba(255,255,255,0.9)';
-x.font = 'bold 13px Consolas,monospace';
-x.fillText('BRIX', 14, 26);
-x.font = '9px Consolas,monospace';
-x.fillText('FOUNDATION / WALL / CEILING', 14, 40);
-var t = new THREE.CanvasTexture(c);
-if (THREE.SRGBColorSpace !== undefined) t.colorSpace = THREE.SRGBColorSpace;
-t.anisotropy = 8;
-return t;
+  var c = document.createElement('canvas');
+  c.width = 256; c.height = 192;
+  var x = c.getContext('2d');
+  x.fillStyle = '#9db6c9';
+  x.fillRect(0, 0, 256, 192);
+  for (var i = 0; i < 14; i++) {
+    x.fillStyle = 'rgba(120,140,155,' + (0.05 + Math.random() * 0.08).toFixed(3) + ')';
+    x.beginPath();
+    x.arc(Math.random() * 256, Math.random() * 192, 6 + Math.random() * 22, 0, Math.PI * 2);
+    x.fill();
+  }
+  x.strokeStyle = 'rgba(255,255,255,0.5)';
+  x.lineWidth = 1;
+  for (var gx = 0; gx <= 256; gx += 16) {
+    x.beginPath(); x.moveTo(gx, 0); x.lineTo(gx, 192); x.stroke();
+  }
+  for (var gy = 0; gy <= 192; gy += 16) {
+    x.beginPath(); x.moveTo(0, gy); x.lineTo(256, gy); x.stroke();
+  }
+  x.strokeStyle = 'rgba(255,255,255,0.8)';
+  for (var g4 = 0; g4 <= 256; g4 += 64) {
+    x.beginPath(); x.moveTo(g4, 0); x.lineTo(g4, 192); x.stroke();
+    x.beginPath(); x.moveTo(0, g4); x.lineTo(256, g4); x.stroke();
+  }
+  x.strokeStyle = 'rgba(255,255,255,0.95)';
+  x.lineWidth = 2;
+  x.strokeRect(84, 92, 88, 44);
+  x.beginPath();
+  x.moveTo(84, 92); x.lineTo(128, 62); x.lineTo(172, 92); x.stroke();
+  x.lineWidth = 1;
+  for (var hx = 86; hx < 172; hx += 8) {
+    x.beginPath(); x.moveTo(hx, 136); x.lineTo(hx + 6, 142); x.stroke();
+  }
+  x.strokeRect(84, 136, 88, 6);
+  x.strokeRect(118, 110, 18, 26);
+  x.fillStyle = 'rgba(255,255,255,0.9)';
+  x.font = 'bold 13px Consolas,monospace';
+  x.fillText('BRIX', 14, 26);
+  x.font = '9px Consolas,monospace';
+  x.fillText('FOUNDATION / WALL / CEILING', 14, 40);
+  var t = new THREE.CanvasTexture(c);
+  if (THREE.SRGBColorSpace !== undefined) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
 };
+
 FirstPersonPlayer.prototype.setWeapon = function (type) {
-var prev = this.currentWeapon;               // ✅ v0.14.0: для доставания/убирания
-this.currentWeapon = type || 'none';
-var showArms = this.currentWeapon === 'axe' ||
-this.currentWeapon === 'pickaxe' ||
-this.currentWeapon === 'ironPickaxe' ||
-this.currentWeapon === 'ironAxe' ||
-this.currentWeapon === 'hammer' || // ✅ v0.9.4 киянка
-this.currentWeapon === 'torch' ||  // ✅ v0.4.53 факел (держится как топор)
-this.currentWeapon === 'c4' ||     // ✅ v0.4.41 С4
-this.currentWeapon === 'plan' ||
-this.currentWeapon === 'revolver' ||
-this.currentWeapon === 'shotgun' ||
-this.currentWeapon === 'rifle' ||
-this.currentWeapon === 'smg' ||   // ✅ v0.4.35 томпсон
-this.currentWeapon === 'syringe'; // ✅ v0.4.46 шприц
-// запоминаем состояние ВСЕГДА: если модели ещё грузятся,
-// оно применится в _init после загрузки
-this.visible = showArms;
-this._swingType = null;
-this._aiming = false;
-this._aimBlend = 0;
-if (!this.model || !this.meshes) return;
-this._applyVisibility(showArms);
-if (this.axe) this.axe.holder.visible = showArms && this.currentWeapon === 'axe';
-if (this.stonePick) this.stonePick.holder.visible = showArms && this.currentWeapon === 'pickaxe';
-if (this.ironPick) this.ironPick.holder.visible = showArms && this.currentWeapon === 'ironPickaxe';
-if (this.ironAxe) this.ironAxe.holder.visible = showArms && this.currentWeapon === 'ironAxe';
-if (this.hammer) this.hammer.holder.visible = showArms && this.currentWeapon === 'hammer';   // ✅ v0.9.4 киянка
-if (this.torch) this.torch.holder.visible = showArms && this.currentWeapon === 'torch';   // ✅ v0.4.53 факел
-if (this.c4) this.c4.holder.visible = showArms && this.currentWeapon === 'c4';   // ✅ v0.4.41
-if (this.plan) this.plan.holder.visible = showArms && this.currentWeapon === 'plan';
-if (this.revolver) this.revolver.holder.visible = showArms && this.currentWeapon === 'revolver';
-if (this.shotgun) this.shotgun.holder.visible = showArms && this.currentWeapon === 'shotgun';
-if (this.rifle) {
-// ✅ v0.4.35: в «ружейном» holder живут И калаш, И томпсон —
-// показываем holder для обоих, модель выбираем по текущему оружию
-var isGun = this.currentWeapon === 'rifle' || this.currentWeapon === 'smg';
-var wasVisible = this.rifle.holder.visible;   // ✅ v0.14.0: до сброса видимости!
-this.rifle.holder.visible = showArms && isGun;
-if (isGun) this._setRifleModel(this.currentWeapon === 'smg' ? 'tp' : 'ak');
-/* ✅ v0.14.0 ДОСТАВАНИЕ/УБИРАНИЕ: взял калаш — поднимается снизу-справа
-со звуком ak_deploy.ogg; убрал — уходит вниз за 0.42 с под ak_holster.ogg
-(holder остаётся видимым, пока играет анимация убирания) */
-var wasGun = prev === 'rifle' || prev === 'smg';
-if (isGun && !wasGun && showArms) {
-this._deployT = 0;
-try { if (window.BrixSfx && this.rifle.kind === 'ak') BrixSfx.play('akDeploy', { volume: 0.8, jitter: 0.02 }); } catch (eDep) {}
-} else if (!isGun && wasGun && wasVisible) {
-this._holsterT = 0;
-this._holsterBase = { pos: this.rifle.holder.position.clone(), quat: this.rifle.holder.quaternion.clone() };
-this.rifle.holder.visible = true;        // держим видимым до конца анимации
-try { if (window.BrixSfx && this.rifle.kind === 'ak') BrixSfx.play('akHolster', { volume: 0.8, jitter: 0.02 }); } catch (eHol) {}
-}
-}
-/* ✅ v0.4.49 ШПРИЦ: виден только когда выбран; смена оружия сбрасывает клип */
-if (this.syringe) {
-var syrOn = showArms && this.currentWeapon === 'syringe';
-this.syringe.holder.visible = syrOn;
-if (!syrOn) this._swingType = this._swingType === 'syringe' ? null : this._swingType;
-}
-/* ✅ v0.4.60 СКИНЫ — КОСТЮМЫ: обёртку накладывает setSkinItem —
-её вызывает gameworld при смене слота хотбара (скин живёт
-В СЛОТЕ: slot.skin, а не на типе оружия) */
+  var prev = this.currentWeapon;
+  this.currentWeapon = type || 'none';
+  var showArms = this.currentWeapon === 'axe' ||
+    this.currentWeapon === 'pickaxe' ||
+    this.currentWeapon === 'ironPickaxe' ||
+    this.currentWeapon === 'ironAxe' ||
+    this.currentWeapon === 'hammer' ||
+    this.currentWeapon === 'torch' ||
+    this.currentWeapon === 'c4' ||
+    this.currentWeapon === 'plan' ||
+    this.currentWeapon === 'revolver' ||
+    this.currentWeapon === 'shotgun' ||
+    this.currentWeapon === 'rifle' ||
+    this.currentWeapon === 'smg' ||
+    this.currentWeapon === 'syringe' ||
+    this.currentWeapon === 'drill';
+
+  this.visible = showArms;
+  this._swingType = null;
+  this._aiming = false;
+  this._aimBlend = 0;
+  if (this.currentWeapon !== 'drill') this._drillOn = false;
+
+  if (!this.model || !this.meshes) return;
+  this._applyVisibility(showArms);
+  if (this.axe) this.axe.holder.visible = showArms && this.currentWeapon === 'axe';
+  if (this.stonePick) this.stonePick.holder.visible = showArms && this.currentWeapon === 'pickaxe';
+  if (this.ironPick) this.ironPick.holder.visible = showArms && this.currentWeapon === 'ironPickaxe';
+  if (this.ironAxe) this.ironAxe.holder.visible = showArms && this.currentWeapon === 'ironAxe';
+  if (this.hammer) this.hammer.holder.visible = showArms && this.currentWeapon === 'hammer';
+  if (this.torch) this.torch.holder.visible = showArms && this.currentWeapon === 'torch';
+  if (this.c4) this.c4.holder.visible = showArms && this.currentWeapon === 'c4';
+  if (this.drill) this.drill.holder.visible = showArms && this.currentWeapon === 'drill';
+  if (this.plan) this.plan.holder.visible = showArms && this.currentWeapon === 'plan';
+  if (this.revolver) this.revolver.holder.visible = showArms && this.currentWeapon === 'revolver';
+  if (this.shotgun) this.shotgun.holder.visible = showArms && this.currentWeapon === 'shotgun';
+
+  if (this.rifle) {
+    var isGun = this.currentWeapon === 'rifle' || this.currentWeapon === 'smg';
+    var wasVisible = this.rifle.holder.visible;
+    this.rifle.holder.visible = showArms && isGun;
+    if (isGun) this._setRifleModel(this.currentWeapon === 'smg' ? 'tp' : 'ak');
+    var wasGun = prev === 'rifle' || prev === 'smg';
+    if (isGun && !wasGun && showArms) {
+      this._holsterT = -1;
+      this._holsterBase = null;
+      this._deployT = 0;
+      try { if (window.BrixSfx && this.rifle.kind === 'ak') BrixSfx.play('akDeploy', { volume: 0.8, jitter: 0.02 }); } catch (eDep) {}
+    } else if (!isGun && wasGun && wasVisible) {
+      this._deployT = -1;
+      this._holsterT = 0;
+      this._holsterBase = {
+        pos: this.rifle.holder.position.clone(),
+        quat: this.rifle.holder.quaternion.clone()
+      };
+      this.rifle.holder.visible = true;
+      try { if (window.BrixSfx && this.rifle.kind === 'ak') BrixSfx.play('akHolster', { volume: 0.8, jitter: 0.02 }); } catch (eHol) {}
+    }
+  }
+
+  if (this.syringe) {
+    var syrOn = showArms && this.currentWeapon === 'syringe';
+    this.syringe.holder.visible = syrOn;
+    if (!syrOn && (this._swingType === 'syringe' || this._swingType === 'syrCheck')) {
+      this._swingType = null;
+    }
+  }
 };
-/* ============================================================
-✅ v0.4.60 СКИНЫ — КОСТЮМЫ НА АККАУНТЕ — универсальная обёртка.
-applySkin(group, url, maps): накладывает UV-обёртку на ЛЮБУЮ
-модель в руках (группа = wrap/models.* держателя). url === null —
-вернуть родные карты. Состояние хранится на группе (userData),
-поэтому каждый держатель помнит свой скин независимо.
-============================================================ */
-FirstPersonPlayer.prototype.applySkin = function (group, url, maps) {
-var self = this;
-if (!group) return;
-if (group.userData._skinUrl === (url || null)) return;   // ничего не изменилось
-group.userData._skinUrl = url || null;
-var token = (group.userData._skinToken =
-(group.userData._skinToken || 0) + 1);
-/* вернуть родные карты/цвета/факторы */
-group.traverse(function (o) {
-if (!o.isMesh || !o.material) return;
-var mats = Array.isArray(o.material) ? o.material : [o.material];
-mats.forEach(function (m) {
-if (m.userData._origMap === undefined) {
-m.userData._origMap = m.map || null;
-m.userData._origColor = m.color ? m.color.getHex() : 0xffffff;
-m.userData._origRough = ('roughnessMap' in m) ? (m.roughnessMap || null) : undefined;
-m.userData._origMetal = ('metalnessMap' in m) ? (m.metalnessMap || null) : undefined;
-/* ✅ v0.4.63: факторы тоже запоминаем — после снятия скина
-материал возвращается в исходный (без «глянца»/металла) */
-m.userData._origRoughF = ('roughness' in m) ? m.roughness : undefined;
-m.userData._origMetalF = ('metalness' in m) ? m.metalness : undefined;
-}
-m.map = m.userData._origMap;
-if (m.color) m.color.setHex(m.userData._origColor);
-if (m.userData._origRough !== undefined) m.roughnessMap = m.userData._origRough;
-if (m.userData._origMetal !== undefined) m.metalnessMap = m.userData._origMetal;
-if (m.userData._origRoughF !== undefined) m.roughness = m.userData._origRoughF;
-if (m.userData._origMetalF !== undefined) m.metalness = m.userData._origMetalF;
-m.needsUpdate = true;
-});
-});
-if (!url) return;
-/* грузим обёртку и накладываем.
-✅ v0.4.63 ВИТРИННЫЙ МАТЕРИАЛ (как в 3D-осмотре магазина) —
-обёртка это ПЕРЕКРАСКА. Раньше было «криво» в руках:
-· у большинства моделей metalness=1 (умолчание glTF) — без
-своей metal-карты металл «съедал» окрас обёртки (тёмное
-зеркало при освещении мира) — револьвер/томпсон/С4/кам. топор;
-· у «Экскимо» свои rough/metal-карты, но с шероховатостью ≈0.2 —
-«жидкий» глянец вместо окраса.
-Единый витринный материал: металл 0.15 / шероховатость 0.6 —
-окрас обёртки виден ровно как на арте, у всех скинов одинаково */
-var applyMaps = function (tex) {
-if (group.userData._skinToken !== token) return;  // скин сменили пока грузили
-group.traverse(function (o) {
-if (!o.isMesh || !o.material) return;
-var mats = Array.isArray(o.material) ? o.material : [o.material];
-mats.forEach(function (m) {
-m.map = tex;                             // обёртка на все части
-if (m.color) m.color.setHex(0xffffff);   // белый — текстура не темнит
-if ('roughnessMap' in m) { m.roughnessMap = null; m.roughness = 0.6; }
-if ('metalnessMap' in m) { m.metalnessMap = null; m.metalness = 0.15; }
-m.needsUpdate = true;
-});
-});
+
+FirstPersonPlayer.prototype.applySkin = function (group, url) {
+  if (!group) return;
+  if (group.userData._skinUrl === (url || null)) return;
+  group.userData._skinUrl = url || null;
+  var token = (group.userData._skinToken = (group.userData._skinToken || 0) + 1);
+
+  group.traverse(function (o) {
+    if (!o.isMesh || !o.material) return;
+    var mats = Array.isArray(o.material) ? o.material : [o.material];
+    mats.forEach(function (m) {
+      if (m.userData._origMap === undefined) {
+        m.userData._origMap = m.map || null;
+        m.userData._origColor = m.color ? m.color.getHex() : 0xffffff;
+        m.userData._origRough = ('roughnessMap' in m) ? (m.roughnessMap || null) : undefined;
+        m.userData._origMetal = ('metalnessMap' in m) ? (m.metalnessMap || null) : undefined;
+        m.userData._origRoughF = ('roughness' in m) ? m.roughness : undefined;
+        m.userData._origMetalF = ('metalness' in m) ? m.metalness : undefined;
+      }
+      m.map = m.userData._origMap;
+      if (m.color) m.color.setHex(m.userData._origColor);
+      if (m.userData._origRough !== undefined) m.roughnessMap = m.userData._origRough;
+      if (m.userData._origMetal !== undefined) m.metalnessMap = m.userData._origMetal;
+      if (m.userData._origRoughF !== undefined) m.roughness = m.userData._origRoughF;
+      if (m.userData._origMetalF !== undefined) m.metalness = m.userData._origMetalF;
+      m.needsUpdate = true;
+    });
+  });
+
+  if (!url || !window.BrixWeaponSkins || !BrixWeaponSkins.getTex) return;
+  var applyMaps = function (tex) {
+    if (group.userData._skinToken !== token) return;
+    group.traverse(function (o) {
+      if (!o.isMesh || !o.material) return;
+      var mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach(function (m) {
+        m.map = tex;
+        if (m.color) m.color.setHex(0xffffff);
+        if ('roughnessMap' in m) { m.roughnessMap = null; m.roughness = 0.6; }
+        if ('metalnessMap' in m) { m.metalnessMap = null; m.metalness = 0.15; }
+        m.needsUpdate = true;
+      });
+    });
+  };
+  BrixWeaponSkins.getTex(url, applyMaps);
 };
-BrixWeaponSkins.getTex(url, function (tex) { applyMaps(tex); });
-};
-/** ✅ v0.4.60: выбран слот со скином — наложить/снять обёртку по id
-*  СКИНА ('exkimo' → револьвер «Экскимо» и т.д.).
-*  null — обычный предмет: снимаем со всех держателей */
+
 FirstPersonPlayer.prototype.setSkinItem = function (skinId) {
-this._skinItem = skinId || null;
-this._applyDesiredSkin();
+  this._skinItem = skinId || null;
+  this._applyDesiredSkin();
 };
-/** применить желаемый скин ко всем УЖЕ загруженным держателям
-*  (модели револьвера/томпсона/С4 грузятся асинхронно — вызывается
-*  и от setSkinItem, и от каждого _attach*) */
+
 FirstPersonPlayer.prototype._applyDesiredSkin = function () {
-if (!window.BrixWeaponSkins) return;
-var id = this._skinItem || null;
-var sk = id ? BrixWeaponSkins.def(id) : null;
-var w = sk ? sk.wrap : null, mp = sk || null;
-/* револьвер «Экскимо» */
-if (this.revolver && this.revolver.wrap) {
-this.applySkin(this.revolver.wrap, id === 'exkimo' ? w : null, null);
-}
-/* калаш/томпсон: обёртка только на модель томпсона «Леденцовый выстрел» */
-if (this.rifle && this.rifle.models) {
-this.applySkin(this.rifle.models.ak, null, null);
-this.applySkin(this.rifle.models.tp, id === 'candy' ? w : null, null);
-}
-/* каменный топор «Замороженое дерево» */
-if (this.axe && this.axe.wrap) {
-this.applySkin(this.axe.wrap, id === 'frozen' ? w : null, null);
-}
-/* каменная кирка — скинов у неё НЕТ («Ретро» приписывали ей по ошибке
-до v0.4.63 — всегда снимаем) */
-if (this.stonePick && this.stonePick.wrap) {
-this.applySkin(this.stonePick.wrap, null, null);
-}
-/* ✅ v0.4.63: ЖЕЛЕЗНЫЙ ТОПОР «Ледяные руны» — держателя вообще не было
-в этом списке: в руках крафтился ОБЫЧНЫЙ топор */
-if (this.ironAxe && this.ironAxe.wrap) {
-this.applySkin(this.ironAxe.wrap, id === 'ice' ? w : null, null);
-}
-/* ✅ v0.4.63: «Ретро» — скин ЖЕЛЕЗНОЙ кирки (skins.js: item ironPickaxe),
-раньше висел на каменной — железная кирка в руках была без скина */
-if (this.ironPick && this.ironPick.wrap) {
-this.applySkin(this.ironPick.wrap, id === 'retro' ? w : null, null);
-}
-/* С4 «Бомбический подарок» */
-if (this.c4 && this.c4.wrap) {
-this.applySkin(this.c4.wrap, id === 'gift' ? w : null, null);
-}
+  if (!window.BrixWeaponSkins) return;
+  var id = this._skinItem || null;
+  var sk = id ? BrixWeaponSkins.def(id) : null;
+  var w = sk ? sk.wrap : null;
+  if (this.revolver && this.revolver.wrap) {
+    this.applySkin(this.revolver.wrap, id === 'exkimo' ? w : null);
+  }
+  if (this.rifle && this.rifle.models) {
+    this.applySkin(this.rifle.models.ak, null);
+    this.applySkin(this.rifle.models.tp, id === 'candy' ? w : null);
+  }
+  if (this.axe && this.axe.wrap) {
+    this.applySkin(this.axe.wrap, id === 'frozen' ? w : null);
+  }
+  if (this.stonePick && this.stonePick.wrap) {
+    this.applySkin(this.stonePick.wrap, null);
+  }
+  if (this.ironAxe && this.ironAxe.wrap) {
+    this.applySkin(this.ironAxe.wrap, id === 'ice' ? w : null);
+  }
+  if (this.ironPick && this.ironPick.wrap) {
+    this.applySkin(this.ironPick.wrap, id === 'retro' ? w : null);
+  }
+  if (this.c4 && this.c4.wrap) {
+    this.applySkin(this.c4.wrap, id === 'gift' ? w : null);
+  }
 };
-/** ✅ v0.4.5 ОТДАЧА: проиграть анимацию выстрела (короткий кик руки).
-*  ✅ v0.4.19: у дробовика своя, более тяжёлая отдача */
+
 FirstPersonPlayer.prototype.playShoot = function () {
-if (!this.loaded || !this.visible) return;
-if (this.currentWeapon === 'revolver') {
-this._swingType = 'shoot';
-this._animTime = 0;
-} else if (this.currentWeapon === 'shotgun') {
-this._swingType = 'shootSg';
-this._animTime = 0;
-} else if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
-// ✅ v0.4.21 отдача КАЛАША — пружина + зигзаг по паттерну (как в репозитории):
-// ствол уводит вбок-вверх по очереди, чтобы автомат не «пилил» в одну точку
-// ✅ v0.4.35: томпсон — та же отдача, чуть мягче (пуля слабее)
-var kick = this.currentWeapon === 'smg' ? 0.42 : 0.55;
-this._shotCount = (this._shotCount || 0) + 1;
-var pk = AK_RECOIL_PATTERN[(this._shotCount - 1) % AK_RECOIL_PATTERN.length];
-this._recSide = pk[0]; this._recVert = pk[1];
-this._rec = Math.min(1.8, (this._rec || 0) + kick + Math.random() * 0.2);
-/* ✅ v0.11.1: дрожь мягче (+0.30, потолок 0.85 — было 0.45/1.2):
-выстрел читается как чёткий «пинок», а не тряска рук */
-this._shake = Math.min((this._shake || 0) + 0.30, 0.85);
-}
+  if (!this.loaded || !this.visible) return;
+  if (this.currentWeapon === 'revolver') {
+    this._swingType = 'shoot';
+    this._animTime = 0;
+  } else if (this.currentWeapon === 'shotgun') {
+    this._swingType = 'shootSg';
+    this._animTime = 0;
+  } else if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
+    var kick = this.currentWeapon === 'smg' ? 0.44 : 0.55;
+    this._shotCount = (this._shotCount || 0) + 1;
+    var pk = AK_RECOIL_PATTERN[(this._shotCount - 1) % AK_RECOIL_PATTERN.length];
+    this._recSide = pk[0]; this._recVert = pk[1];
+    this._rec = Math.min(1.8, (this._rec || 0) + kick + Math.random() * 0.2);
+    this._shake = Math.min((this._shake || 0) + 0.30, 0.85);
+  }
 };
-/** ✅ v0.4.5 ПЕРЕЗАРЯДКА: опустить оружие вниз и вернуть (2.2 с револьвер,
-*  2.6 с дробовик — v0.4.19) */
+
 FirstPersonPlayer.prototype.playReload = function () {
-if (!this.loaded || !this.visible) return;
-if (this.currentWeapon === 'revolver') {
-this._swingType = 'reload';
-this._animTime = 0;
-this._aiming = false;
-} else if (this.currentWeapon === 'shotgun') {
-this._swingType = 'reloadSg';
-this._animTime = 0;
-this._aiming = false;
-} else if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
-// ✅ v0.14.2 ОТКАТ (просьба пользователя): и калаш, и томпсон — прежняя
-// анимация «опускание вниз-влево»; звук — старый ak_reload.wav (gameworld)
-this._rifleReload = true;
-this._rifleReloadT = 0;
-this._aiming = false;
-}
+  if (!this.loaded || !this.visible) return;
+  if (this.currentWeapon === 'revolver') {
+    this._swingType = 'reload';
+    this._animTime = 0;
+    this._aiming = false;
+  } else if (this.currentWeapon === 'shotgun') {
+    this._swingType = 'reloadSg';
+    this._animTime = 0;
+    this._aiming = false;
+  } else if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
+    this._rifleReload = true;
+    this._rifleReloadT = 0;
+    this._aiming = false;
+  }
 };
-/* ✅ v0.4.49 ШПРИЦ: укол — СВОЙ процедурный клип CL.syringe на наших
-костях (правая вдавливает иглу в подставленное предплечье левой,
-поршень продавливается на 0.52–0.60 клипа; +40 хп в gameworld на
-SYR_HEAL_T 3.45 с = конец продавливания) */
+
 FirstPersonPlayer.prototype.playSyringe = function () {
-if (!this.loaded || !this.visible) return;
-if (this.currentWeapon !== 'syringe') return;
-this._aiming = false;
-this._swingType = 'syringe';
-this._animTime = 0;
-if (this.syringe) this.syringe._press = 0;   // свежий поршень
+  if (!this.loaded || !this.visible) return;
+  if (this.currentWeapon !== 'syringe') return;
+  this._aiming = false;
+  this._swingType = 'syringe';
+  this._animTime = 0;
+  if (this.syringe) this.syringe._press = 0;
 };
-/** ✅ v0.4.5 ПРИЦЕЛИВАНИЕ (ПКМ): on=true — плавно подводим к глазам */
+
+/* Плавный осмотр оружия / предмета по клавише T */
+FirstPersonPlayer.prototype.playInspect = function (customClip) {
+  if (!this.loaded || !this.visible) return;
+  if (customClip && CL[customClip]) {
+    this._swingType = customClip;
+    this._animTime = 0;
+    return;
+  }
+  var clipName = 'inspect';
+  if (this.currentWeapon === 'rifle') clipName = 'inspectRifle';
+  else if (this.currentWeapon === 'smg') clipName = 'inspectTp';
+  else if (this.currentWeapon === 'torch') clipName = 'torchWave';
+  else if (this.currentWeapon === 'hammer') clipName = 'hammerSpin';
+  else if (this.currentWeapon === 'c4') clipName = 'c4Arm';
+  else if (this.currentWeapon === 'drill') clipName = 'drillPulse';
+  else if (this.currentWeapon === 'syringe') clipName = 'syrCheck';
+  else if (this.currentWeapon === 'axe' || this.currentWeapon === 'pickaxe' ||
+           this.currentWeapon === 'ironAxe' || this.currentWeapon === 'ironPickaxe' ||
+           this.currentWeapon === 'plan') {
+    clipName = 'inspectTool';
+  }
+  if (CL[clipName]) {
+    this._swingType = clipName;
+    this._animTime = 0;
+  }
+};
+
 FirstPersonPlayer.prototype.setAim = function (on) {
-this._aiming = !!on;
+  this._aiming = !!on;
 };
-/** прогресс прицеливания 0..1 — gameworld плавно жмёт FOV камеры */
+
 FirstPersonPlayer.prototype.aimProgress = function () {
-return this._aimBlend || 0;
+  return this._aimBlend || 0;
 };
-/** v=true — топор в руке (выбран в хотбаре), false — руки скрыты (совместимость) */
+
 FirstPersonPlayer.prototype.setVisible = function (v) {
-this.setWeapon(v ? 'axe' : null);
+  this.setWeapon(v ? 'axe' : null);
 };
-/** triggerSwing('atk1'|'atk2') — как в репозитории */
+
 FirstPersonPlayer.prototype.triggerSwing = function (type) {
-if (!this.loaded || !this.visible) return;
-if (!CL[type]) return;
-this._swingType = type;
-this._animTime = 0;
+  if (!this.loaded || !this.visible) return;
+  if (!CL[type]) return;
+  this._swingType = type;
+  this._animTime = 0;
 };
-/** ✅ v0.4.21 БЕГ: бег игрока — автомат прижимается к груди (setRunning из gameworld) */
+
 FirstPersonPlayer.prototype.setRunning = function (v) {
-this._isRunning = !!v;
+  this._isRunning = !!v;
 };
-/** ✅ v0.4.21 ПОЗА КАЛАША (порт _gunPose из репозитория -glm):
-*  idle ↔ БЕГ (автомат прижат к груди) ↔ прицел (ПКМ) + пружина отдачи,
-*  зигзаг по паттерну, дрожь кистей и перезарядка (дуло вниз-влево) */
+
 FirstPersonPlayer.prototype._riflePose = function (dt) {
-// ✅ v0.4.35: конфиг по оружию (калаш/томпсон) — ADS и перезарядка
-var A = RIFLE_CFGS[this.rifle && this.rifle.kind === 'tp' ? 'tp' : 'ak'].ads;
-var reloadDur = RIFLE_CFGS[this.rifle && this.rifle.kind === 'tp' ? 'tp' : 'ak'].reloadDur;
-var t = this._clock;
-var sm1 = function (cur, tgt, rate) {
-var n = cur + (tgt - cur) * (1 - Math.exp(-rate * dt));
-return Math.abs(n - tgt) < 0.002 ? tgt : n;
+  var A = RIFLE_CFGS[this.rifle && this.rifle.kind === 'tp' ? 'tp' : 'ak'].ads;
+  var reloadDur = RIFLE_CFGS[this.rifle && this.rifle.kind === 'tp' ? 'tp' : 'ak'].reloadDur;
+  var t = this._clock;
+  var sm1 = function (cur, tgt, rate) {
+    var n = cur + (tgt - cur) * (1 - Math.exp(-rate * dt));
+    return Math.abs(n - tgt) < 0.002 ? tgt : n;
+  };
+  var wantAds = this._aiming && !this._isRunning && !this._rifleReload;
+  this._ads = sm1(this._ads, wantAds ? 1 : 0, A.speed);
+  this._runW = sm1(this._runW, this._isRunning ? 1 : 0, 9);
+
+  var h = Math.min(dt, 1 / 30) / 2;
+  for (var i = 0; i < 2; i++) {
+    this._recV += (-420 * this._rec - 26 * this._recV) * h;
+    this._rec += this._recV * h;
+  }
+  this._rec = Math.max(-0.4, Math.min(1.8, this._rec));
+  this._shake *= Math.exp(-dt * 7);
+
+  /* Чистая перезарядка калаша без лишних деталей и резких заломов */
+  var relDip = 0;
+  if (this._rifleReload) {
+    this._rifleReloadT += dt;
+    var rp = Math.min(1, this._rifleReloadT / reloadDur);
+    if (rp >= 1) this._rifleReload = false;
+    else {
+      var u = rp < 0.22 ? rp / 0.22 : rp > 0.78 ? Math.max(0, (1 - rp) / 0.22) : 1;
+      relDip = u * u * (3 - 2 * u);
+    }
+  }
+
+  var tpHold = this.rifle && this.rifle.kind === 'tp';
+  var idle = Object.assign({}, tpHold ? FIDLE_TP : FIDLE_AK);
+  idle.sx += Math.sin(t * 1.8) * 0.85;
+  idle.sy += Math.sin(t * 1.5) * 0.55;
+
+  var run = Object.assign({}, tpHold ? F_RUN_TP : F_RUN_AK);
+  run.sx += Math.sin(t * 8) * 1.25;
+  run.gpitch += Math.sin(t * 8) * 1.25;
+  run.gyaw += Math.cos(t * 4) * 1.05;
+
+  var p = lerpP(idle, run, this._runW);
+
+  if (this._swingType && CL[this._swingType] &&
+      (this._swingType === 'inspectRifle' || this._swingType === 'inspectTp')) {
+    var ic = CL[this._swingType];
+    this._animTime += dt;
+    if (this._animTime >= ic.dur) {
+      this._swingType = null;
+    } else {
+      var ip = sample(ic.keys, Math.max(0, this._animTime) / ic.dur);
+      p = lerpP(p, ip, 1);
+    }
+  }
+
+  var ads = this._ads;
+  p.ads = ads;
+  p.sx *= (1 - 0.85 * ads);
+  p.sy *= (1 - 0.85 * ads);
+
+  var tr = function (f1, f2, ph) { return Math.sin(t * f1 + ph) + 0.6 * Math.sin(t * f2 + ph * 1.7); };
+  var rec = this._rec, sh = this._shake, damp = (1 - 0.5 * ads);
+  var recVert = this._recVert || 1.0, recSide = this._recSide || 0;
+
+  p.oz = (0.026 * rec + 0.0025 * sh * tr(23, 37, 2.1)) * damp - 0.05 * relDip;
+  p.oy = (0.004 * rec + 0.0022 * sh * tr(29, 41, 0.8)) * damp - 0.045 * relDip + Math.sin(t * 1.6) * 0.0012 * ads;
+  p.ox = (0.0022 * sh * tr(31, 43, 1.7)) * damp;
+  p.ppitch = (0.40 * recVert * rec + 0.35 * sh * tr(27, 39, 0.3)) * damp - 12 * relDip;
+  p.pyaw = (0.32 * recSide * rec + 0.30 * sh * tr(25, 35, 1.1)) * damp + 10 * relDip;
+  p.proll = (0.40 * sh * tr(21, 33, 2.6) + 0.15 * recSide * rec) * damp - 14 * relDip;
+
+  var swayAdsK = 1 - 0.75 * ads;
+  p.pyaw += (this._swayOY || 0) * swayAdsK;
+  p.ppitch += (this._swayOP || 0) * swayAdsK;
+  p.ljx = 0.0035 * sh * tr(33, 47, 0.9);
+  p.ljy = 0.0030 * sh * tr(26, 45, 2.2);
+  p.ljz = 0.0020 * sh * tr(30, 40, 1.4);
+
+  /* Анимация доставания: плавно поднимается снизу-сбоку в рабочую стойку */
+  if (this._deployT >= 0) {
+    this._deployT += dt;
+    var dp = Math.min(1, this._deployT / AK_DEP.dur);
+    if (dp >= 1) this._deployT = -1;
+    else {
+      var de = dp * dp * (3 - 2 * dp);
+      var k1 = 1 - de;
+      p.oy -= AK_DEP.drop * k1;
+      p.oz += 0.06 * k1;
+      p.ppitch -= AK_DEP.pitch * k1;
+      p.pyaw += AK_DEP.yaw * k1;
+      p.proll -= AK_DEP.roll * k1;
+      p.gw = 0;
+      p.curl = Math.max(0.35, p.curl - 0.2 * k1);
+    }
+  }
+  return p;
 };
-var wantAds = this._aiming && !this._isRunning && !this._rifleReload;
-this._ads = sm1(this._ads, wantAds ? 1 : 0, A.speed);
-this._runW = sm1(this._runW, this._isRunning ? 1 : 0, 9);
-/* ✅ v0.11.1 пружина отдачи: оружие бьёт ВПЕРЕД (к цели) и мягко
-возвращается с отскоком — раньше его «вдавливало» НАЗАД, к лицу */
-var h = Math.min(dt, 1 / 30) / 2;
-for (var i = 0; i < 2; i++) {
-this._recV += (-420 * this._rec - 26 * this._recV) * h;
-this._rec += this._recV * h;
-}
-this._rec = Math.max(-0.4, Math.min(1.8, this._rec));
-this._shake *= Math.exp(-dt * 7);
-// перезарядка: фаза 0..1 — автомат уходит вниз-влево и возвращается
-var relDip = 0;
-if (this._rifleReload) {
-this._rifleReloadT += dt;
-var rp = Math.min(1, this._rifleReloadT / reloadDur);
-if (rp >= 1) this._rifleReload = false;
-else relDip = rp < 0.2 ? rp / 0.2 : rp > 0.85 ? Math.max(0, (1 - rp) / 0.15) : 1;
-}
-// ✅ v0.4.55: у томпсона СВОИ idle/бег позы (ствол по оси камеры,
-// оружие ближе к центру, ладонь сжата) — у калаша прежние
-var tpHold = this.rifle && this.rifle.kind === 'tp';
-var idle = Object.assign({}, tpHold ? FIDLE_TP : FIDLE_AK);
-idle.sx += Math.sin(t * 1.8) * 0.8;   // дыхание в покое
-idle.sy += Math.sin(t * 1.5) * 0.5;
-var run = Object.assign({}, tpHold ? F_RUN_TP : F_RUN_AK);
-run.sx += Math.sin(t * 8) * 1.2;      // покачивание при беге
-run.gpitch += Math.sin(t * 8) * 1.2;
-run.gyaw += Math.cos(t * 4) * 1.0;
-var p = lerpP(idle, run, this._runW);
-var ads = this._ads;
-p.ads = ads;
-p.sx *= (1 - 0.8 * ads); p.sy *= (1 - 0.8 * ads);
-// дрожь: сумма двух синусов; отдача — по осям камеры + перезарядка
-var tr = function (f1, f2, ph) { return Math.sin(t * f1 + ph) + 0.6 * Math.sin(t * f2 + ph * 1.7); };
-var rec = this._rec, sh = this._shake, damp = 1 - 0.5 * ads;
-var recVert = this._recVert || 1.0, recSide = this._recSide || 0;
-/* ✅ v0.11.1 ВЫСТРЕЛ ВЕДЁТ ОРУЖИЕ ВПЕРЕД: +0.026*rec по оси взгляда
-(было −0.018*rec — автомат прыгал НАЗАД, к лицу); клевок ствола
-мягче (ppitch 0.40, pyaw 0.32) — отдача короткая и приятная */
-p.oz = (0.026 * rec + 0.0025 * sh * tr(23, 37, 2.1)) * damp - 0.08 * relDip;
-p.oy = (0.004 * rec + 0.0022 * sh * tr(29, 41, 0.8)) * damp + Math.sin(t * 1.6) * 0.0012 * ads;
-p.ox = (0.0022 * sh * tr(31, 43, 1.7)) * damp;
-p.ppitch = (0.40 * recVert * rec + 0.35 * sh * tr(27, 39, 0.3)) * damp + 4 * relDip;
-p.pyaw = (0.32 * recSide * rec + 0.30 * sh * tr(25, 35, 1.1)) * damp;
-p.proll = (0.40 * sh * tr(21, 33, 2.6) + 0.15 * recSide * rec) * damp + 8 * relDip;
-p.ljx = 0.0035 * sh * tr(33, 47, 0.9);
-p.ljy = 0.0030 * sh * tr(26, 45, 2.2);
-p.ljz = 0.0020 * sh * tr(30, 40, 1.4);
-// перезарядка: ствол явно вниз-влево (gw-рамка, как при беге)
-if (relDip > 0) {
-p.gw = 1;
-p.gyaw = p.gyaw + (-34 - p.gyaw) * relDip;
-p.gpitch = p.gpitch + (-26 - p.gpitch) * relDip;
-}
-/* ✅ v0.14.0 ДОСТАВАНИЕ: оружие поднимается снизу-справа (звук akDeploy
-уже сыграл в setWeapon/_attachRifle) */
-if (this._deployT >= 0) {
-this._deployT += dt;
-var dp = Math.min(1, this._deployT / AK_DEP.dur);
-if (dp >= 1) this._deployT = -1;
-else {
-var de = dp * dp * (3 - 2 * dp);
-var k1 = 1 - de;
-p.oy -= AK_DEP.drop * k1;
-p.oz += 0.10 * k1;
-p.ppitch += AK_DEP.pitch * k1;
-p.pyaw += AK_DEP.yaw * k1;
-p.proll += AK_DEP.roll * k1;
-p.gw = 0;                                  // рамка бега не перебивает подъём
-p.curl = Math.max(0.30, p.curl - 0.25 * k1);
-}
-}
-return p;
-};
-/** обновление позы каждый кадр (без рендера) */
+
 FirstPersonPlayer.prototype.update = function (dt, opts) {
-if (!this.loaded) return;
-this._clock += dt;
-/* ✅ v0.14.0: УБИРАНИЕ калаша — holder уходит вниз со скрутом и гаснет.
-Ведётся от захваченной позы _holsterBase (setWeapon), т.к. placeRifle
-для уже убранного оружия больше не вызывается */
-if (this._holsterT >= 0 && this.rifle && this._holsterBase) {
-this._holsterT += dt;
-var hp = Math.min(1, this._holsterT / AK_HOLD.dur);
-var he = hp * hp * (3 - 2 * hp);
-var hold = this.rifle.holder;
-hold.position.copy(this._holsterBase.pos);
-hold.position.y -= AK_HOLD.drop * he;
-hold.quaternion.copy(this._holsterBase.quat);
-hold.rotateX(AK_HOLD.roll * he);
-if (hp >= 1) {
-this._holsterT = -1;
-this._holsterBase = null;
-hold.visible = false;
-}
-}
-/* ✅ v0.11.0 (Wipe Day): БОБ ОРУЖИЯ В ТАКТ ШАГАМ — opts из gameworld
-(bobPhase из контроллера, moving/sprint). Гладим флаги, фазу берём
-прямо из контроллера, чтобы руки и камера качались СИНХРОННО */
-if (opts) {
-if (typeof opts.bobPhase === 'number') this._vmBob = opts.bobPhase;
-this._vmMoveW = (this._vmMoveW || 0) +
-(((opts.moving && opts.onGround) ? 1 : 0) - (this._vmMoveW || 0)) * Math.min(1, dt * 8);
-this._vmSprint = !!opts.sprint;
-}
-/* ✅ v0.4.53 ФАКЕЛ — «уголёк» в руках: горит РОВНО, только НОЧЬЮ
-(isNight — и ночь, и сумерки), плавно включается/гаснет.
-Никаких колебаний интенсивности — пламя НЕ МЕРЦАЕТ */
-if (this.torchGlow) {
-var nightOn = this.currentWeapon === 'torch' && window.BrixEnvironment &&
-BrixEnvironment.isNight && BrixEnvironment.isNight();
-var wantGlow = nightOn ? 1.1 : 0;
-this._glowK = (this._glowK === undefined ? 0 : this._glowK) +
-(wantGlow - (this._glowK === undefined ? 0 : this._glowK)) * Math.min(1, dt * 3);
-this.torchGlow.intensity = this._glowK;
-this.torchGlow.visible = this._glowK > 0.02;
-}
-// ✅ v0.4.5: покой зависит от оружия — с револьвером своя стойка
-// ✅ v0.4.19: та же стойка с дробовиком
-// ✅ v0.4.21: у КАЛАША своя машина поз (idle↔бег↔прицел+отдача)
-var idle;
-if (this.currentWeapon === 'revolver' || this.currentWeapon === 'shotgun') idle = FIDLE_REV;
-else if (this.currentWeapon === 'hammer') idle = FIDLE_MACE; // ✅ v0.9.4 киянка (стойка бывшей булавы)
-else if (this.currentWeapon === 'torch') idle = FIDLE_TORCH; // ✅ v0.4.53 факел
-else if (this.currentWeapon === 'c4') idle = FIDLE_C4;       // ✅ v0.4.41 С4
-else if (this.currentWeapon === 'syringe') idle = FIDLE_SYR; // ✅ v0.4.46 шприц
-else idle = FIDLE_AXE;
-// ✅ v0.4.5 ПРИЦЕЛИВАНИЕ: плавно 0..1 (не мгновенно). Прицел работает
-// с револьвером И дробовиком в руках и пока не играет выстрел/перезарядка
-// (у калаша свой ADS — см. _riflePose)
-// ✅ v0.4.22: НА БЕГУ прицела нет — оружие прижато к груди
-var wantAim = this._aiming &&
-(this.currentWeapon === 'revolver' || this.currentWeapon === 'shotgun') &&
-!this._swingType && !this._isRunning;
-this._aimBlend += ((wantAim ? 1 : 0) - this._aimBlend) * Math.min(1, dt * 9);
-if (this._aimBlend < 0.002) this._aimBlend = 0;
-var p;
-if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
-p = this._riflePose(dt);
-} else if (this._swingType) {
-var c = CL[this._swingType];
-this._animTime += dt;
-/* ✅ v0.4.49 отладка/живая настройка: window.__syrHold = t (сек) —
-заморозить клип укола на моменте t, чтобы посмотреть фазу в кадре */
-if (this._swingType === 'syringe' && window.__syrHold !== undefined)
-this._animTime = window.__syrHold;
-if (this._animTime >= c.dur) {
-this._swingType = null;
-p = Object.assign({}, idle);
-} else {
-p = sample(c.keys, Math.max(0, this._animTime) / c.dur);
-}
-} else {
-/* ✅ v0.4.22: сглаживание бега для револьвера/дробовика/инструментов
-(у калаша своё — в _riflePose) */
-this._runW += ((this._isRunning ? 1 : 0) - this._runW) * Math.min(1, dt * 9);
-if (this._runW < 0.002) this._runW = 0;
-p = Object.assign({}, idle);
-p.sx += Math.sin(this._clock * 1.8) * 0.8; // дыхание в покое
-if ((this.currentWeapon === 'revolver' || this.currentWeapon === 'shotgun') &&
-this._runW > 0) {
-var runP = Object.assign({}, F_RUN_GUN);
-runP.sx += Math.sin(this._clock * 8) * 1.2;   // покачивание при беге
-p = lerpP(p, runP, this._runW);
-}
-}
-// прицеливание накладывается ПОВЕРХ (лёгкий лер): даже во время
-// отдачи револьвер остаётся у глаз
-if (this._aimBlend > 0) p = lerpP(p, FPOSE_AIM, this._aimBlend);
-this.pose(p, true);
-/* ✅ v0.4.49 АНИМАЦИЯ ШПРИЦА — теперь целиком внутри pose() (ветка
-шприца): клип CL.syringe на наших костях + привязка кончика иглы
-к точке укола на реальном предплечье левой. Здесь делать ничего
-не нужно — ретаргет и клип модели полностью убраны */
+  if (!this.loaded) return;
+  this._clock += dt;
+
+  if (opts && typeof opts.yaw === 'number' && dt > 0) {
+    var SWC = AK_SWAY;
+    if (this._swayLastYaw !== null) {
+      var vYaw = (opts.yaw - this._swayLastYaw) / dt;
+      var vPitch = ((opts.pitch || 0) - (this._swayLastPitch || 0)) / dt;
+      if (vYaw > SWC.maxV) vYaw = SWC.maxV; else if (vYaw < -SWC.maxV) vYaw = -SWC.maxV;
+      if (vPitch > SWC.maxV) vPitch = SWC.maxV; else if (vPitch < -SWC.maxV) vPitch = -SWC.maxV;
+      var swTY = Math.max(-SWC.maxYaw, Math.min(SWC.maxYaw, vYaw * SWC.yaw));
+      var swTP = Math.max(-SWC.maxPitch, Math.min(SWC.maxPitch, -vPitch * SWC.pitch));
+      var swK = Math.min(1, dt * SWC.smooth);
+      this._swayOY += (swTY - this._swayOY) * swK;
+      this._swayOP += (swTP - this._swayOP) * swK;
+      this._genSwayY += (Math.max(-5, Math.min(5, vYaw * 1.4)) - this._genSwayY) * swK;
+      this._genSwayP += (Math.max(-4, Math.min(4, -vPitch * 1.1)) - this._genSwayP) * swK;
+    }
+    this._swayLastYaw = opts.yaw;
+    this._swayLastPitch = opts.pitch || 0;
+  }
+
+  /* Анимация убирания калаша: строго обратная анимации доставания (уходит вниз с тем же наклоном) */
+  if (this._holsterT >= 0 && this.rifle && this._holsterBase) {
+    this._holsterT += dt;
+    var hp = Math.min(1, this._holsterT / AK_HOLD.dur);
+    var he = hp * hp * (3 - 2 * hp);
+    var hold = this.rifle.holder;
+    hold.position.copy(this._holsterBase.pos);
+    hold.position.y -= AK_HOLD.drop * he;
+    hold.quaternion.copy(this._holsterBase.quat);
+    hold.rotateX(-AK_HOLD.pitch * D * he);
+    hold.rotateY(AK_HOLD.yaw * D * he);
+    hold.rotateZ(-AK_HOLD.roll * D * he);
+    if (hp >= 1) {
+      this._holsterT = -1;
+      this._holsterBase = null;
+      hold.visible = false;
+    }
+  }
+
+  if (opts) {
+    if (typeof opts.bobPhase === 'number') this._vmBob = opts.bobPhase;
+    this._vmMoveW = (this._vmMoveW || 0) +
+      (((opts.moving && opts.onGround) ? 1 : 0) - (this._vmMoveW || 0)) * Math.min(1, dt * 8);
+    this._vmSprint = !!opts.sprint;
+  }
+
+  if (this.torchGlow) {
+    var nightOn = this.currentWeapon === 'torch' && window.BrixEnvironment &&
+      BrixEnvironment.isNight && BrixEnvironment.isNight();
+    var wantGlow = nightOn ? 1.15 : 0;
+    this._glowK = (this._glowK === undefined ? 0 : this._glowK) +
+      (wantGlow - (this._glowK === undefined ? 0 : this._glowK)) * Math.min(1, dt * 3);
+    this.torchGlow.intensity = this._glowK;
+    this.torchGlow.visible = this._glowK > 0.02;
+  }
+
+  var idle;
+  if (this.currentWeapon === 'revolver' || this.currentWeapon === 'shotgun') idle = FIDLE_REV;
+  else if (this.currentWeapon === 'hammer') idle = FIDLE_MACE;
+  else if (this.currentWeapon === 'torch') idle = FIDLE_TORCH;
+  else if (this.currentWeapon === 'c4') idle = FIDLE_C4;
+  else if (this.currentWeapon === 'syringe') idle = FIDLE_SYR;
+  else if (this.currentWeapon === 'drill') idle = FIDLE_DRILL;
+  else idle = FIDLE_AXE;
+
+  var wantAim = this._aiming &&
+    (this.currentWeapon === 'revolver' || this.currentWeapon === 'shotgun') &&
+    !this._swingType && !this._isRunning;
+  this._aimBlend += ((wantAim ? 1 : 0) - this._aimBlend) * Math.min(1, dt * 11);
+  if (this._aimBlend < 0.002) this._aimBlend = 0;
+
+  var p;
+  if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
+    p = this._riflePose(dt);
+  } else if (this._swingType && CL[this._swingType]) {
+    var c = CL[this._swingType];
+    this._animTime += dt;
+    if (this._swingType === 'syringe' && window.__syrHold !== undefined) {
+      this._animTime = window.__syrHold;
+    }
+    if (this._animTime >= c.dur) {
+      this._swingType = null;
+      p = Object.assign({}, idle);
+    } else {
+      p = sample(c.keys, Math.max(0, this._animTime) / c.dur);
+    }
+  } else {
+    this._runW += ((this._isRunning ? 1 : 0) - this._runW) * Math.min(1, dt * 9);
+    if (this._runW < 0.002) this._runW = 0;
+    p = Object.assign({}, idle);
+
+    var breath = Math.sin(this._clock * 1.85);
+    var micro = Math.cos(this._clock * 1.15);
+    p.sx += breath * 0.85;
+    p.sy += micro * 0.45;
+    if (this.currentWeapon === 'c4') {
+      p.ry = (p.ry || 0.28) + breath * 0.012;
+    } else if (this.currentWeapon === 'plan') {
+      p.sx += micro * 1.4;
+      p.ry = (p.ry || 0.08) + breath * 0.014;
+    } else if (this.currentWeapon === 'torch') {
+      p.sx += micro * 1.1;
+      p.rphi = (p.rphi || 22) + breath * 1.6;
+    }
+
+    if ((this.currentWeapon === 'revolver' || this.currentWeapon === 'shotgun') &&
+        this._runW > 0) {
+      var runP = Object.assign({}, F_RUN_GUN);
+      runP.sx += Math.sin(this._clock * 8) * 1.25;
+      p = lerpP(p, runP, this._runW);
+    }
+  }
+
+  if (this._aimBlend > 0) p = lerpP(p, FPOSE_AIM, this._aimBlend);
+  this.pose(p, true);
 };
-/** рендер рук ПОВЕРХ мира (вызывать после renderer.render(scene, camera)) */
+
 FirstPersonPlayer.prototype.renderOverlay = function () {
-if (!this.loaded || !this.visible) return;
-if (!this.renderer) return;
-// ✅ v0.4.5: при прицеливании камера рук чуть поднимается (смотрим
-// поверх револьвера) — плавно, вместе с позой
-var aim = this._aimBlend || 0;
-HANDS_CAM_POS.set(0, 1.7 - 0.05 * aim, 0);
-/* ✅ v0.11.0 (Wipe Day): боб камеры рук в такт шагам — px = sin(bob)*0.012,
-py = |cos(bob)|*0.014, множитель 1.7 на бегу; на прицеле гаснет.
-Убирает ощущение «оружие приклеено к экрану» при ходьбе */
-var vmK = (this._vmMoveW || 0) * (this._vmSprint ? 1.7 : 1) * (1 - aim * 0.75);
-if (vmK > 0.001) {
-var vb = this._vmBob || 0;
-HANDS_CAM_POS.x += Math.sin(vb) * 0.012 * vmK;
-HANDS_CAM_POS.y += Math.abs(Math.cos(vb)) * 0.014 * vmK;
-}
-/* ✅ v0.4.49 ШПРИЦ: во время укола камера рук НАКЛОНЯЕТСЯ ВНИЗ к точке
-укола (как прицел у калаша, только вниз) — предплечье и игла в кадре */
-var syw = (this.currentWeapon === 'syringe' && this.syringe)
-? (this.syringe._lookW || 0) : 0;
-HANDS_CAM_TARGET.set(0, CAM_TARGET_Y + 0.40 * aim - 0.8 * syw, 5);
-this.handsCamera.position.copy(HANDS_CAM_POS);
-this.handsCamera.up.set(0, 1, 0);
-this.handsCamera.lookAt(HANDS_CAM_TARGET);
-// ✅ v0.4.21: рамка камеры обновляется КАЖДЫЙ кадр — прицел калаша
-// (линия целик→мушка) считается от живой камеры
-/* ✅ v0.13.0 OPT: camFrame — константа модуля (строят ОДИН раз на старте,
-   см. IIFE выше): HANDS_CAM_POS/TARGET никогда не меняются. Раньше здесь
-   каждый кадр пересобирали кадр заново = 7 аллокаций Vector3 на кадр впустую */
-if (!this.camFrame) {
-var cf = HANDS_CAM_TARGET.clone().sub(HANDS_CAM_POS).normalize();
-var cr = new THREE.Vector3().crossVectors(cf, new THREE.Vector3(0, 1, 0)).normalize();
-var cu = new THREE.Vector3().crossVectors(cr, cf).normalize();
-this.camFrame = { pos: HANDS_CAM_POS.clone(), f: cf, u: cu, r: cr };
-}
-// ✅ v0.4.21: при прицеливании калаша камера рук сужает FOV (74 → 55,
-// как в репозитории) — мушка и целик крупнее (у томпсона — свой)
-this.handsCamera.fov = 74;
-if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
-var adsFov = RIFLE_CFGS[this.rifle && this.rifle.kind === 'tp' ? 'tp' : 'ak'].ads.fov;
-this.handsCamera.fov = 74 + (adsFov - 74) * (this._ads || 0);
-}
-this.handsCamera.aspect = this.camera.aspect;
-this.handsCamera.near = 0.02;
-this.handsCamera.far = 200;
-this.handsCamera.updateProjectionMatrix();
-var prevAutoClear = this.renderer.autoClear;
-this.renderer.autoClear = false;
-this.renderer.setRenderTarget(null);
-this.renderer.clearDepth();
-this.renderer.render(this.handsScene, this.handsCamera);
-this.renderer.autoClear = prevAutoClear;
+  if (!this.loaded || !this.visible) return;
+  if (!this.renderer) return;
+
+  var aim = this._aimBlend || 0;
+  HANDS_CAM_POS.set(0, 1.7 - 0.06 * aim, 0);
+
+  var vmK = (this._vmMoveW || 0) * (this._vmSprint ? 1.7 : 1) * (1 - aim * 0.75);
+  if (vmK > 0.001) {
+    var vb = this._vmBob || 0;
+    HANDS_CAM_POS.x += Math.sin(vb) * 0.012 * vmK;
+    HANDS_CAM_POS.y += Math.abs(Math.cos(vb)) * 0.014 * vmK;
+  }
+
+  var syw = (this.currentWeapon === 'syringe' && this.syringe)
+    ? (this.syringe._lookW || 0) : 0;
+  HANDS_CAM_TARGET.set(0, CAM_TARGET_Y + 0.55 * aim - 0.22 * syw, 5);
+  this.handsCamera.position.copy(HANDS_CAM_POS);
+  this.handsCamera.up.set(0, 1, 0);
+  this.handsCamera.lookAt(HANDS_CAM_TARGET);
+
+  if (!this.camFrame) {
+    var cf = HANDS_CAM_TARGET.clone().sub(HANDS_CAM_POS).normalize();
+    var cr = new THREE.Vector3().crossVectors(cf, new THREE.Vector3(0, 1, 0)).normalize();
+    var cu = new THREE.Vector3().crossVectors(cr, cf).normalize();
+    this.camFrame = { pos: HANDS_CAM_POS.clone(), f: cf, u: cu, r: cr };
+  }
+
+  this.handsCamera.fov = 74;
+  if (this.currentWeapon === 'rifle' || this.currentWeapon === 'smg') {
+    var adsFov = RIFLE_CFGS[this.rifle && this.rifle.kind === 'tp' ? 'tp' : 'ak'].ads.fov;
+    this.handsCamera.fov = 74 + (adsFov - 74) * (this._ads || 0);
+  }
+  this.handsCamera.aspect = this.camera.aspect;
+  this.handsCamera.near = 0.02;
+  this.handsCamera.far = 200;
+  this.handsCamera.updateProjectionMatrix();
+
+  var prevAutoClear = this.renderer.autoClear;
+  this.renderer.autoClear = false;
+  this.renderer.setRenderTarget(null);
+  this.renderer.clearDepth();
+  this.renderer.render(this.handsScene, this.handsCamera);
+  this.renderer.autoClear = prevAutoClear;
 };
+
 FirstPersonPlayer.prototype.dispose = function () {
-var self = this;
-if (this.model && this.model.parent) this.model.parent.remove(this.model);
-if (this.handsScene) {
-this.handsScene.traverse(function (o) {
-if (o.geometry) o.geometry.dispose();
-if (o.material) {
-var mats = Array.isArray(o.material) ? o.material : [o.material];
-mats.forEach(function (m) { m.dispose(); });
-}
-});
-while (this.handsScene.children.length) this.handsScene.remove(this.handsScene.children[0]);
-}
-this.model = null;
-this.axe = null;
-this.axeHolder = null;
-this.stonePick = null;
-this.ironPick = null;
-this.ironAxe = null;
-this.revolver = null;
-this.shotgun = null;
-this.rifle = null;
-this.c4 = null;
-this.syringe = null;
-this.pickaxeHolder = null;
-this.bones = null;
-this.loaded = false;
-this.visible = false;
-/* ✅ v0.14.2: сброс машин анимации калаша (перезарядка-магазин удалена) */
-this._deployT = -1;
-this._holsterT = -1;
-this._holsterBase = null;
+  if (this.model && this.model.parent) this.model.parent.remove(this.model);
+  if (this.handsScene) {
+    this.handsScene.traverse(function (o) {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        var mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach(function (m) { m.dispose(); });
+      }
+    });
+    while (this.handsScene.children.length) this.handsScene.remove(this.handsScene.children[0]);
+  }
+  this.model = null;
+  this.axe = null;
+  this.axeHolder = null;
+  this.stonePick = null;
+  this.ironPick = null;
+  this.ironAxe = null;
+  this.hammer = null;
+  this.plan = null;
+  this.torch = null;
+  this.torchGlow = null;
+  this.revolver = null;
+  this.shotgun = null;
+  this.rifle = null;
+  this.c4 = null;
+  this.syringe = null;
+  this.drill = null;
+  this.pickaxeHolder = null;
+  this.bones = null;
+  this.loaded = false;
+  this.visible = false;
+  this._drillOn = false;
+  this._deployT = -1;
+  this._holsterT = -1;
+  this._holsterBase = null;
 };
-FirstPersonPlayer.REV = REV;   // настройка револьвера из консоли: BrixFirstPerson.REV.len = 0.34
-FirstPersonPlayer.SGN = SGN;   // ✅ v0.4.19 настройка дробовика: BrixFirstPerson.SGN.len = 0.56
-// ✅ v0.4.21 настройка КАЛАША из консоли (F12): BrixFirstPerson.AK.sS = 0.9
+
+FirstPersonPlayer.REV = REV;
+FirstPersonPlayer.SGN = SGN;
 FirstPersonPlayer.AK = GRIP_AK;
-FirstPersonPlayer.AK_LEFT = GRIP_AK_LEFT;   // левая рука на цевье
-FirstPersonPlayer.AK_ADS = ADS_AK;          // прицел (целик/мушка/FOV)
-// ✅ v0.4.35 настройка ТОМПСОНА из консоли (F12):
-//   BrixFirstPerson.TP.sS = 0.9 · BrixFirstPerson.TP_LEFT.yPref = -190
-//   BrixFirstPerson.TP_ADS.dist = 0.9 · BrixFirstPerson.TP_LEN = 0.8
+FirstPersonPlayer.AK_LEFT = GRIP_AK_LEFT;
+FirstPersonPlayer.AK_ADS = ADS_AK;
 FirstPersonPlayer.TP = GRIP_TP;
-FirstPersonPlayer.TP_LEFT = GRIP_TP_LEFT;   // левая рука на цевье
-FirstPersonPlayer.TP_ADS = ADS_TP;          // прицел (целик/мушка/FOV)
+FirstPersonPlayer.TP_LEFT = GRIP_TP_LEFT;
+FirstPersonPlayer.TP_ADS = ADS_TP;
 FirstPersonPlayer.TP_LEN = TP_LEN;
-FirstPersonPlayer.TP_CFG = RIFLE_CFGS.tp;   // весь конфиг разом
-// ✅ v0.4.53 настройка ФАКЕЛА из консоли (F12):
-//   BrixFirstPerson.TORCH.len = 0.8 (длина в руке, м)
-//   BrixFirstPerson.TORCH.yaw = 0  (доворот вокруг рукояти, град)
+FirstPersonPlayer.TP_CFG = RIFLE_CFGS.tp;
 FirstPersonPlayer.TORCH = TORCH;
-// ✅ v0.13.0 настройка КИЯНКИ из консоли (F12):
-//   BrixFirstPerson.HAMMER.len = 0.55 (длина в руке, м)
-//   BrixFirstPerson.HAMMER.yaw = 0  (доворот вокруг рукояти, град)
-//   (len/yaw применяются при СЛЕДУЮЩЕЙ загрузке рук — F5 после правки)
 FirstPersonPlayer.HAMMER = HAMMER;
-// ✅ v0.4.41 настройка С4 из консоли (F12):
-//   BrixFirstPerson.C4.len = 0.4 · BrixFirstPerson.C4.oy = -0.05
-//   BrixFirstPerson.C4.yaw = 180 (если блок повернулся спиной)
+FirstPersonPlayer.DRILL = DRILL;
 FirstPersonPlayer.C4 = C4;
-FirstPersonPlayer.C4G = C4G;   // левая кисть относительно правой
-/* ✅ v0.4.49 настройка ШПРИЦА из консоли (F12):
-BrixFirstPerson.SYR2.tip = 0.08 · .roll = 20 · .scale = 1.1
-.press = 0.04 · .siteFrac = 0.45 · .hover = 0.07 · .pen = 0.02
-Отладка фаз клипа: window.__syrHold = 2.0 (сек) — заморозит укол */
+FirstPersonPlayer.C4G = C4G;
 FirstPersonPlayer.SYR2 = SYR2;
-FirstPersonPlayer.SYR_HEAL_T = SYR_HEAL_T;   // момент укола в клипе
-FirstPersonPlayer.SYR_NEEDLE_T = SYR_NEEDLE_T;   // ✅ v0.4.50: момент входа иглы (звук шприца)
+FirstPersonPlayer.SYR_HEAL_T = SYR_HEAL_T;
+FirstPersonPlayer.SYR_NEEDLE_T = SYR_NEEDLE_T;
+
 return FirstPersonPlayer;
 })();

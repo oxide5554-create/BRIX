@@ -51,6 +51,9 @@ window.BrixRecycler = (function () {
     stonePickaxe: { time: 4,  batch: 1 },
     ironAxe:      { time: 5,  batch: 1 },
     ironPickaxe:  { time: 5,  batch: 1 },
+    /* ✅ v0.6.1 БУР: переработка — дорогая машина, ломаешь и получаешь
+       часть металла/скрапа назад (не всё: трубы/пружины «теряются») */
+    drill:        { time: 8,  batch: 1 },
     revolver:     { time: 8,  batch: 1 },
     shotgun:      { time: 10, batch: 1 },
     thompson:     { time: 12, batch: 1 },
@@ -73,6 +76,8 @@ window.BrixRecycler = (function () {
     stonePickaxe: { stone: 7, wood: 5 },
     ironAxe:      { wood: 10, metal: 2 },
     ironPickaxe:  { wood: 10, metal: 2 },
+    /* ✅ v0.6.1 БУР: 12 фрагментов + 15 металлолома (труба/пружины «теряются») */
+    drill:        { metal: 12, scrap: 15 },
     revolver:     { scrap: 7, metal: 15 },
     shotgun:      { pipe: 1, metal: 20, spring: 1 },
     thompson:     { pipe: 1, scrap: 15, metal: 12, spring: 1 },

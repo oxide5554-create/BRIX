@@ -84,6 +84,11 @@ window.BrixCraft = (function () {
     { id: 'stonePickaxe', cat: 'tool',   out: 'stonePickaxe', req: [['stone', 15], ['wood', 10]] },
     { id: 'ironAxe',      cat: 'tool',   out: 'ironAxe',      req: [['wood', 20], ['metal', 5]] },
     { id: 'ironPickaxe',  cat: 'tool',   out: 'ironPickaxe',  req: [['wood', 20], ['metal', 5]] },
+    /* ✅ v0.6.1 БУР — пневматический отбойник: ломает камень/железо/
+       серу ЗА СЕКУНДЫ (20 в секунду при зажатой ЛКМ — жила камня
+       за ~3 с). Тяжёлая машина: корпус из метал фрагментов и
+       металлолома, механизм — труба + 2 пружины */
+    { id: 'drill',        cat: 'tool',   out: 'drill',        req: [['metal', 25], ['scrap', 30], ['pipe', 1], ['spring', 2]] },
     { id: 'buildingPlan', cat: 'tool',   out: 'buildingPlan', req: [['wood', 5]] },
     /* ✅ v0.9.4 КИЯНКА — инструмент УЛУЧШЕНИЯ построек: держи в руках,
        наведись на фундамент/стену/окно/проём/потолок/лестницу и жми Z —
