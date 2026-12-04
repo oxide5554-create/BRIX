@@ -6,3 +6,6 @@ data/brixwipe/world-objs.json
 node_modules/
 .DS_Store
 Thumbs.db
+# артефакты сборки Rust и runtime-бэкапы сервера — не хранить в git
+rust/brix-utils/target/
+data/backups/
